@@ -26,9 +26,43 @@ const STORE_BUILD = (() => {
   try { return !!require('electron').app?.isPackaged && !!process.windowsStore; } catch (_) { return false; }
 })();
 
-const DATA_DIR = STORE_BUILD
+/**
+ * 应用数据根目录。
+ *
+ * 历史上所有数据（settings.json / apps.json / 图标 / APK）都写死在 %APPDATA%\apkstart，
+ * 于是出现 issue #14 / #35 / #104 / #79 那类投诉：「我把运行时目录改到 D 盘了，C 盘
+ * 还是被吃掉十几个 G」。原因就是这一层没跟着走 —— 运行时/AVD 能挪，元数据却钉在 C 盘。
+ *
+ * 0.6.5 起这里支持整体搬迁：真正的根目录记在默认位置的 `data-dir.txt`（一行绝对路径），
+ * 迁移时把整个目录复制到新盘、写指针、重启后从这里读到新位置。读指针失败（文件损坏、
+ * 目录被删、盘符不在）一律回落到默认目录，绝不让用户因为一次迁移失败而打不开软件。
+ *
+ * 注意：这个指针必须在进程启动时解析一次并且是模块级常量 —— 所有子模块拿到的
+ * DATA_DIR / APK_DIR / ICON_DIR 必须是同一个根，绝不能中途改，否则会出现
+ * 「设置写到新盘、图标读旧盘」的撕裂状态。改目录后一律要求重启软件。
+ */
+const DEFAULT_DATA_DIR = STORE_BUILD
   ? path.join(os.homedir(), 'ApkStart', 'data')
   : path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'apkstart');
+const DATA_DIR_FILE = path.join(DEFAULT_DATA_DIR, 'data-dir.txt');
+
+function resolveDataDir() {
+  try {
+    const raw = fs.readFileSync(DATA_DIR_FILE, 'utf8').trim();
+    if (!raw || !path.isAbsolute(raw)) return DEFAULT_DATA_DIR;
+    // 指针指向的默认目录本身就是空转，直接回落，避免形成自引用。
+    if (path.normalize(raw).toLowerCase() === path.normalize(DEFAULT_DATA_DIR).toLowerCase()) {
+      return DEFAULT_DATA_DIR;
+    }
+    // 目标必须存在且像个数据目录（有 settings.json 或能被创建），否则视为失效。
+    if (!fs.existsSync(raw)) return DEFAULT_DATA_DIR;
+    return raw;
+  } catch (_) {
+    return DEFAULT_DATA_DIR;
+  }
+}
+
+const DATA_DIR = resolveDataDir();
 const ICON_DIR = path.join(DATA_DIR, 'icons');
 const APK_DIR = path.join(DATA_DIR, 'apks');
 const APPS_FILE = path.join(DATA_DIR, 'apps.json');
@@ -81,7 +115,11 @@ const DEFAULT_SETTINGS = {
     resourceMode: 'balanced',
     // 数据分区容量（GB）：应用、游戏缓存和它们的更新包都装在这里。
     // 0 = 自动（按磁盘剩余给 6/8GB）。改大后在下次开安卓时**就地扩容**，不丢已装应用。
+    // 0.6.5 起上限提到 1024GB（1TB）；镜像是稀疏文件，设大不等于立刻占满磁盘。
     dataPartitionGB: 0,
+    // Magisk（面具）root：默认关闭。用户自备 Magisk App 修补过的 ramdisk.img，
+    // 填到 ramdiskPath 并打开 enabled，开机时以 -ramdisk 加载（见 core/magisk.js）。
+    magisk: { enabled: false, ramdiskPath: '' },
     // 渲染分辨率：越低越流畅、越省电；auto = 按加速状态选 720x1280 / 540x960
     renderSize: 'auto',
     // 网络加速：给模拟器指定国内公共 DNS。安卓默认的 10.0.2.3 要走主机 DNS，
@@ -110,6 +148,9 @@ const DEFAULT_SETTINGS = {
     // 预热：启动 ApkStart 后在后台把安卓环境引导好，第一次点应用几乎不用等。
     // 代价是常驻约 1GB 内存（和 WSA / 应用宝电脑版一样的取舍），可随时关掉。
     prewarm: true,
+    // 用户是否显式选过预热开关。false/缺失时按机器内存决定默认：
+    // 内存充足才默认预热（秒开），低配机器默认关掉，省下约 1GB 常驻内存。
+    prewarmChosen: false,
     // 多窗口（B 方案）：允许同时打开多个应用、各自独立窗口。默认关闭，
     // 保持「开新停旧」的单窗口行为；开启后靠墓碑机制回收后台，资源可控。
     multiWindow: false,
@@ -239,6 +280,18 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 
+/** 递归复制目录（含空目录）；逐文件复制，避开受管 shell 对整树操作的拦截。 */
+function copyDirSync(src, dest) {
+  if (!fs.existsSync(src)) return;
+  fs.mkdirSync(dest, { recursive: true });
+  for (const entry of fs.readdirSync(src, { withFileTypes: true })) {
+    const s = path.join(src, entry.name);
+    const d = path.join(dest, entry.name);
+    if (entry.isDirectory()) copyDirSync(s, d);
+    else fs.copyFileSync(s, d);
+  }
+}
+
 function deepMerge(base, patch) {
   const out = { ...base };
   for (const [k, v] of Object.entries(patch || {})) {
@@ -273,8 +326,68 @@ function resourcePreset(mode) {
 
 const store = {
   DATA_DIR, ICON_DIR, APK_DIR,
+  DEFAULT_DATA_DIR,
   // 商店（MSIX）打包版标记：main.js 据此关掉自更新、跳过需要管理员权限的内核驱动安装
   STORE_BUILD,
+
+  /**
+   * 当前数据根目录的有效来源：默认目录 or data-dir.txt 指向的目录。
+   * 设置页据此显示「实际生效的数据目录」，不显示指针文件时容易误以为没改成功。
+   */
+  dataDirInfo() {
+    let pointer = '';
+    try { pointer = fs.readFileSync(DATA_DIR_FILE, 'utf8').trim(); } catch (_) { /* 无指针 */ }
+    return {
+      dataDir: DATA_DIR,
+      defaultDir: DEFAULT_DATA_DIR,
+      pointerFile: DATA_DIR_FILE,
+      pointer,
+      custom: path.normalize(DATA_DIR).toLowerCase() !== path.normalize(DEFAULT_DATA_DIR).toLowerCase(),
+    };
+  },
+
+  /**
+   * 把整个应用数据目录搬到新位置（issue #14/#35/#104）。
+   * 复制而非移动：中途失败时旧目录完好，用户不会丢已装应用和存档。
+   * 复制成功后写 data-dir.txt 指针，重启生效。
+   *
+   * 拒绝危险目标：目录本身、其父目录、系统盘根、当前目录的子目录（防递归复制）。
+   * @returns {{ok:boolean, note?:string, dir?:string}}
+   */
+  migrateDataDir(target) {
+    const to = String(target || '').trim();
+    if (!to || !path.isAbsolute(to)) return { ok: false, note: '请填写绝对路径（例如 D:\\ApkStartData）' };
+    const from = DATA_DIR;
+    const norm = (p) => path.normalize(p).toLowerCase();
+    if (norm(to) === norm(from)) return { ok: false, note: '新目录与当前目录相同' };
+    // 不能搬进自己的子目录，否则递归复制会无限套娃
+    if (norm(to).startsWith(norm(from) + path.sep)) {
+      return { ok: false, note: '不能搬到当前数据目录的子目录里' };
+    }
+    const drive = path.parse(to).root;
+    if (norm(to) === norm(drive)) return { ok: false, note: '不能直接使用盘符根目录，请建一个子文件夹' };
+    try {
+      fs.mkdirSync(to, { recursive: true });
+      // 目标非空且已有 settings.json：拒绝覆盖别人的数据
+      const existing = fs.existsSync(path.join(to, 'settings.json'));
+      if (existing) return { ok: false, note: '目标目录已有 ApkStart 数据，请先手动清理或换一个目录' };
+    } catch (e) {
+      return { ok: false, note: `目标目录不可写：${e.message}` };
+    }
+    try {
+      copyDirSync(from, to);
+      // 写指针：先写临时文件再改名，避免中途断电留下半截内容
+      fs.mkdirSync(DEFAULT_DATA_DIR, { recursive: true });
+      const tmp = DATA_DIR_FILE + '.tmp';
+      fs.writeFileSync(tmp, to, 'utf8');
+      fs.renameSync(tmp, DATA_DIR_FILE);
+      return { ok: true, dir: to };
+    } catch (e) {
+      // 清理本次复制的痕迹，但绝不动旧目录
+      try { fs.rmSync(to, { recursive: true, force: true }); } catch (_) { /* ignore */ }
+      return { ok: false, note: `复制失败：${e.message}` };
+    }
+  },
 
   getSettings() {
     const existing = readJson(SETTINGS_FILE, {});
@@ -320,6 +433,20 @@ const store = {
     // 旧版本用 Android freeform 小窗，现在整个模拟器窗口就是应用窗口，
     // 应用必须铺满这块屏幕，否则会出现「窗口里再套一个小窗」。
     s.freeform = false;
+    // 内存优化：预热会让安卓运行时常驻（约 1GB）。用户没显式选过时，
+    // 只在内存 ≥ 12GB 的机器上默认开；低配机器默认关，避免一开软件就吃满内存。
+    // 老用户/已在设置页选过的（prewarmChosen=true）完全尊重其选择，不动。
+    if (existing.engine && existing.engine.prewarmChosen === true) {
+      s.engine.prewarmChosen = true;
+    } else if (existing.engine && existing.engine.prewarm !== undefined) {
+      // 老配置里显式写过 prewarm 值 —— 视作用户选择，保持原样。
+      s.engine.prewarmChosen = true;
+    } else {
+      let totalMB = 0;
+      try { totalMB = Math.round(require('os').totalmem() / 1048576); } catch (_) { /* ignore */ }
+      s.engine.prewarm = totalMB === 0 || totalMB >= 12288;
+      s.engine.prewarmChosen = false;
+    }
 
     /**
      * 窗口承载方式的最终裁决：**默认必须是模拟器原生窗口**。

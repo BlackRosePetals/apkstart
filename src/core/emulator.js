@@ -18,6 +18,7 @@ const { Provisioner } = require('./provision');
 const doctor = require('./doctor');
 const drivers = require('./drivers');
 const userdata = require('./userdata');
+const magisk = require('./magisk');
 const { t } = require('./i18n');
 
 const AVD_NAME = 'apkstart';
@@ -444,9 +445,13 @@ class EmulatorEngine {
 
     // 配置指纹变化 → 旧 quickboot 快照必然加载失败或产生黑屏，主动作废。
     // 注意：这里只作废**快照**，绝不能顺手 -wipe-data —— 用户数据里是已装的应用和存档。
+    // Magisk ramdisk 变了 → 旧快照里是上一份 ramdisk 的内存状态，必须作废重冷启动。
+    const magiskInfo = magisk.ramdiskInfo();
+    const magiskKey = magiskInfo.enabled && magiskInfo.ok
+      ? `magisk:${path.basename(magiskInfo.path)}:${magiskInfo.size}:${magiskInfo.kind}` : '';
     const key = `${doctor.snapshotKey({
       dataMB, emulatorVersion: this._emuVersion || '', api, tag,
-    }, choice.dir)}|${screen.w}x${screen.h}@${screen.dpi}`;
+    }, choice.dir)}|${screen.w}x${screen.h}@${screen.dpi}|${magiskKey}`;
     const keyFile = path.join(avdDir, 'snapshot.key');
     let prevKey = '';
     try { prevKey = fs.readFileSync(keyFile, 'utf8').trim(); } catch (_) { /* 首次 */ }
@@ -739,6 +744,9 @@ class EmulatorEngine {
     } else {
       args.push('-no-snapshot');
     }
+    // Magisk：加载用户自备的、已修补的 ramdisk.img（issue #128/#155）。
+    // 只有「显式开启 + ramdisk 有效」才注入；失效时保持静默，绝不让用户开不了机。
+    args.push(...magisk.launchArgs());
     if (wipe) args.push('-wipe-data');
     if (accel === 'off') args.push('-accel', 'off');
     // 驱动声明的其它参数：-gpu / -accel 已经由上面的 gpu/accel 统一处理，这里跳过，

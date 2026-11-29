@@ -81,6 +81,9 @@ const OVERRIDES = {
   'display:state': () => ({ mode: 'window' }),
   'keymap:getPresets': () => ({ presets: [] }),
   'keymap:isEnabled': () => ({ enabled: true }),
+  'magisk:info': () => ({ enabled: false, configured: false, ok: false, path: '', kind: '', note: '' }),
+  'magisk:detect': () => ({ ok: true, rooted: false, magisk: false, version: '', debuggable: false }),
+  'settings:dataDirInfo': () => ({ dataDir: 'C:\\data', defaultDir: 'C:\\data', pointer: '', pointerFile: '', custom: false }),
 };
 
 // 其余通道统一返回空对象：app.js 里所有调用都有 .catch / 空值兜底
@@ -105,6 +108,9 @@ const CHANNELS = [
   'provision:enableAccel', 'provision:enableVirtualization', 'provision:openWindowsFeatures',
   'provision:downloadIso', 'provision:createDisk', 'provision:importIso', 'provision:importDisk',
   'provision:pickSysImgDir',
+  // 0.6.5：Magisk + 数据目录迁移（info/detect/dataDirInfo 在 OVERRIDES 里带返回值）
+  'magisk:pickRamdisk',
+  'settings:migrateDataDir', 'settings:pickDataDir',
 ];
 
 let passed = 0;
@@ -214,6 +220,27 @@ app.whenReady().then(async () => {
   step('切到「实验室」只显示该分类', lab.visible.length > 0 && lab.visible.every((c) => c === 'lab'), `可见：${lab.visible.join(',')}`);
   step('实验室有多开开关与后台保留数', lab.hasSwitch && lab.hasKeep, `switch=${lab.hasSwitch} keep=${lab.hasKeep}`);
   step('实验室有实验性提示', (LANG === 'en' ? /experimental/i : /实验/).test(lab.notice), lab.notice.slice(0, 30));
+  const magiskUI = await evalJs(`(() => ({
+    toggle: !!document.getElementById('setMagiskEnabled'),
+    ramdisk: !!document.getElementById('setMagiskRamdisk'),
+    pick: !!document.getElementById('btnPickMagiskRamdisk'),
+    detect: !!document.getElementById('btnDetectMagisk'),
+  }))()`);
+  step('实验室有 Magisk 开关 + ramdisk 选择 + 状态检测', magiskUI.toggle && magiskUI.ramdisk && magiskUI.pick && magiskUI.detect,
+    `toggle=${magiskUI.toggle} ramdisk=${magiskUI.ramdisk} detect=${magiskUI.detect}`);
+  const diskOpts = await evalJs(`(() => { const s = document.getElementById('setDataGB'); return s ? Array.from(s.options).map(o => o.value) : []; })()`);
+  step('数据分区下拉含 1TB 上限（1024）', diskOpts.includes('1024') && diskOpts.includes('256'), diskOpts.join(','));
+
+  // 点「文件与目录」，看数据目录迁移控件
+  await evalJs(`document.querySelector('#setNav .set-nav-item[data-cat="files"]').click()`);
+  await new Promise((r) => setTimeout(r, 250));
+  const dirUI = await evalJs(`(() => ({
+    input: !!document.getElementById('setDataDir'),
+    pick: !!document.getElementById('btnPickDataDir'),
+    migrate: !!document.getElementById('btnMigrateDataDir'),
+  }))()`);
+  step('文件页有数据总目录选择 + 一键迁移', dirUI.input && dirUI.pick && dirUI.migrate,
+    `input=${dirUI.input} pick=${dirUI.pick} migrate=${dirUI.migrate}`);
 
   // 点「诊断与修复」，看自动检测面板
   await evalJs(`document.querySelector('#setNav .set-nav-item[data-cat="diag"]').click()`);

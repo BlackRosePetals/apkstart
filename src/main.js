@@ -1784,7 +1784,14 @@ function registerIpc() {
     }
     if ('cores' in eng) eng.cores = res.clampCores(eng.cores, host.cores).cores;
     if ('dataPartitionGB' in eng) {
-      eng.dataPartitionGB = Math.max(0, Math.min(256, Number(eng.dataPartitionGB) || 0));
+      // 0.6.5：上限从 256GB 提到 1024GB（1TB）。镜像是稀疏文件，按实际写入增长。
+      eng.dataPartitionGB = Math.max(0, Math.min(1024, Number(eng.dataPartitionGB) || 0));
+    }
+    if (eng.magisk) {
+      eng.magisk = {
+        enabled: !!eng.magisk.enabled,
+        ramdiskPath: String(eng.magisk.ramdiskPath || '').trim(),
+      };
     }
     return { ...patch, engine: eng };
   };
@@ -2640,6 +2647,57 @@ function registerIpc() {
     } catch (e) {
       return { ok: false, error: e.message };
     }
+  });
+
+  // ---- Magisk（面具）root 支持 ----
+  const magisk = require('./core/magisk');
+
+  // 选一个 Magisk App 修补过的 ramdisk.img 并校验
+  ipcMain.handle('magisk:pickRamdisk', async () => {
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: t('magisk.pickTitle'),
+      properties: ['openFile'],
+      filters: [{ name: t('magisk.pickFilter'), extensions: ['img', 'gz', 'lz4', 'cpio', ''] }],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    const file = r.filePaths[0];
+    const kind = magisk.sniffRamdisk(file);
+    return {
+      ok: kind !== 'unknown',
+      path: file,
+      kind,
+      note: kind === 'unknown' ? t('magisk.badRamdisk') : '',
+    };
+  });
+
+  // 读取当前 Magisk 配置 + ramdisk 校验结果
+  ipcMain.handle('magisk:info', () => magisk.ramdiskInfo());
+
+  // adb 探测 guest 的 root / Magisk 状态（只读）
+  ipcMain.handle('magisk:detect', async () => {
+    try {
+      return { ok: true, ...(await magisk.detect(runtime.client())) };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
+
+  // ---- 数据目录整体迁移（issue #14/#35/#104）----
+  ipcMain.handle('settings:dataDirInfo', () => store.dataDirInfo());
+
+  ipcMain.handle('settings:migrateDataDir', async (_e, target) => {
+    const r = store.migrateDataDir(target);
+    return r;
+  });
+
+  ipcMain.handle('settings:pickDataDir', async () => {
+    const r = await dialog.showOpenDialog(mainWindow, {
+      title: t('m0416'),
+      defaultPath: store.dataDirInfo().dataDir,
+      properties: ['openDirectory', 'createDirectory'],
+    });
+    if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true };
+    return { ok: true, path: r.filePaths[0] };
   });
 
   ipcMain.handle('provision:importIso', async () => {

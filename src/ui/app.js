@@ -1084,6 +1084,10 @@ function fillSettings(s) {
   if ($('setGpuPreference')) $('setGpuPreference').value = eng.gpuPreference || 'auto';
   if ($('setRenderSize')) $('setRenderSize').value = eng.renderSize || 'auto';
   if ($('setDataGB')) $('setDataGB').value = String(Number(eng.dataPartitionGB || 0));
+  // Magisk（面具）
+  const mg = eng.magisk || {};
+  if ($('setMagiskEnabled')) $('setMagiskEnabled').checked = !!mg.enabled;
+  if ($('setMagiskRamdisk')) $('setMagiskRamdisk').value = mg.ramdiskPath || '';
   if ($('setFastDns')) $('setFastDns').checked = eng.fastDns !== false;
   if ($('setLocale')) $('setLocale').value = eng.locale || 'zh-CN';
   if ($('setChineseIme')) $('setChineseIme').checked = eng.chineseIme !== false;
@@ -1118,6 +1122,33 @@ async function refreshDataInfo() {
     : '';
   el.textContent = tr('v058.m0100', [img, auto ? tr('m0142') : '', free, pending])
     + tr('v058.m0101');
+}
+
+/** 刷新 Magisk ramdisk 校验提示（有效/失效 + 格式） */
+async function refreshMagiskInfo() {
+  const el = $('magiskInfo');
+  if (!el || !api.magiskInfo) return;
+  const r = await api.magiskInfo().catch(() => null);
+  if (!r) return;
+  if (!r.configured) { el.textContent = tr('magisk.hint'); return; }
+  if (r.ok) {
+    el.textContent = `✓ ${r.kind} · ${r.path}`;
+  } else {
+    el.textContent = `✗ ${r.note || tr('magisk.badRamdisk')}`;
+  }
+}
+
+/** 刷新「应用数据总目录」显示（实际生效路径 + 是否已迁移） */
+async function refreshDataDirInfo() {
+  const el = $('dataDirInfo');
+  const input = $('setDataDir');
+  if (!el || !api.dataDirInfo) return;
+  const r = await api.dataDirInfo().catch(() => null);
+  if (!r) return;
+  if (input) input.value = r.dataDir;
+  el.textContent = r.custom
+    ? tr('dataDir.custom', [r.dataDir])
+    : tr('dataDir.desc');
 }
 
 /* ---------------- 设置页：分类导航 + 搜索 ---------------- */
@@ -1420,6 +1451,8 @@ async function openSettings() {
     const di = await api.dataInfo().catch(() => null);
     $('setAvdDir').value = (di && di.avdDir) || '';
   }
+  refreshMagiskInfo();
+  refreshDataDirInfo();
   const verEl = document.getElementById('aboutVer');
   if (verEl && info.version) verEl.textContent = `v${info.version}`;
   const curVerEl = document.getElementById('updateCurrent');
@@ -1680,6 +1713,75 @@ function bindSettings() {
       toast({ title: '自定义镜像已设置', body: '下次启动安卓运行时将使用这个镜像，不再联网下载', type: 'ok' });
     });
   }
+
+  // ---- Magisk（面具）----
+  if ($('setMagiskEnabled')) {
+    $('setMagiskEnabled').addEventListener('change', (e) => {
+      save({ engine: { magisk: { enabled: e.target.checked } } });
+    });
+  }
+  if ($('setMagiskRamdisk')) {
+    $('setMagiskRamdisk').addEventListener('change', (e) => {
+      save({ engine: { magisk: { ramdiskPath: e.target.value.trim() } } });
+      refreshMagiskInfo();
+    });
+  }
+  if ($('btnPickMagiskRamdisk')) {
+    $('btnPickMagiskRamdisk').addEventListener('click', async () => {
+      const r = await api.pickRamdisk().catch(() => null);
+      if (!r || r.canceled) return;
+      if (!r.ok) {
+        toast({ title: tr('magisk.badRamdisk'), body: r.note || '', type: 'error' });
+        return;
+      }
+      $('setMagiskRamdisk').value = r.path;
+      save({ engine: { magisk: { ramdiskPath: r.path, enabled: true } } });
+      if ($('setMagiskEnabled')) $('setMagiskEnabled').checked = true;
+      refreshMagiskInfo();
+      toast({ title: tr('magisk.title'), body: r.path, type: 'ok' });
+    });
+  }
+  if ($('btnDetectMagisk')) {
+    $('btnDetectMagisk').addEventListener('click', async () => {
+      const out = $('magiskDetectResult');
+      if (out) out.textContent = tr('magisk.detect') + '…';
+      const r = await api.magiskDetect().catch(() => ({ ok: false }));
+      if (!out) return;
+      if (!r || !r.ok) { out.textContent = r?.error || tr('magisk.notOnline'); return; }
+      out.textContent = r.rooted
+        ? (r.magisk ? `Magisk ${r.version} · root ✓` : 'root ✓ (su)')
+        : tr('magisk.noRoot');
+    });
+  }
+
+  // ---- 数据目录整体迁移 ----
+  if ($('btnPickDataDir')) {
+    $('btnPickDataDir').addEventListener('click', async () => {
+      const r = await api.pickDataDir().catch(() => null);
+      if (!r || r.canceled) return;
+      if ($('setDataDir')) $('setDataDir').value = r.path;
+    });
+  }
+  if ($('btnMigrateDataDir')) {
+    $('btnMigrateDataDir').addEventListener('click', async () => {
+      const target = ($('setDataDir') && $('setDataDir').value) || '';
+      if (!target) { toast({ title: tr('dataDir.title'), body: tr('dataDir.placeholder'), type: 'info' }); return; }
+      const { response } = await api.confirm({
+        title: tr('dataDir.migrate'),
+        message: tr('dataDir.confirm', [target]),
+        detail: tr('dataDir.desc'),
+        okLabel: tr('dataDir.migrate'),
+      });
+      if (response !== 1) return;
+      const btn = $('btnMigrateDataDir');
+      btn.disabled = true;
+      const r = await api.migrateDataDir(target).catch((e) => ({ ok: false, error: e.message }));
+      btn.disabled = false;
+      if (!r.ok) { toast({ title: tr('dataDir.migrate'), body: r.note || r.error || '', type: 'error' }); return; }
+      toast({ title: tr('dataDir.done'), body: tr('dataDir.restart'), type: 'ok' });
+      refreshDataDirInfo();
+    });
+  }
   // 内存 / 核心：填了具体值就关掉「自动」，填 0 又回到自动。
   // 旧代码只写 memoryMB，而 overridesFromSettings 只在 autoMemory=false 时才认它，
   // 于是「手动填了内存」一直被忽略 —— 这是设置页最容易被当成“没用”的一项。
@@ -1811,7 +1913,7 @@ function bindSettings() {
     $('setMicrophone').addEventListener('change', (e) => save({ engine: { microphone: e.target.checked } }));
   }
   $('setLiteMode').addEventListener('change', (e) => save({ engine: { liteMode: e.target.checked } }));
-  $('setPrewarm').addEventListener('change', (e) => save({ engine: { prewarm: e.target.checked } }));
+  $('setPrewarm').addEventListener('change', (e) => save({ engine: { prewarm: e.target.checked, prewarmChosen: true } }));
   $('setPriorityMode').addEventListener('change', (e) => save({ engine: { priorityMode: e.target.value } }));
   const savePointer = async (patch) => {
     await save({ engine: patch });

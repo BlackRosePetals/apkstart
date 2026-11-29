@@ -109,6 +109,16 @@ contextBridge.exposeInMainWorld('apkstart', {
   importDisk: () => invoke('provision:importDisk'),
   pickSysImgDir: () => invoke('provision:pickSysImgDir'),
 
+  // Magisk（面具）root
+  magiskInfo: () => invoke('magisk:info'),
+  magiskDetect: () => invoke('magisk:detect'),
+  pickRamdisk: () => invoke('magisk:pickRamdisk'),
+
+  // 数据目录整体迁移
+  dataDirInfo: () => invoke('settings:dataDirInfo'),
+  migrateDataDir: (dir) => invoke('settings:migrateDataDir', dir),
+  pickDataDir: () => invoke('settings:pickDataDir'),
+
   selfCheck: () => invoke('doctor:selfCheck'),
   clearLocks: () => invoke('app:clearLocks'),
   removeSelf: () => invoke('app:removeSelf'),

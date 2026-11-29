@@ -222,10 +222,12 @@ function chooseProfile({
   // 自动值也跟磁盘余量走：50GB 级游戏解包后接近 90GB，余量大的机器给 16GB 起步，
   // 免得装完第一个大游戏就开始报「空间不足」。
   const autoDataMB = disk && disk < 12288 ? 4096 : (disk && disk > 262144 ? 16384 : 6144);
-  // 用户指定时按「所在磁盘的 80%」封顶：填 128GB 但盘里只有 20GB，只会装到一半失败
-  const dataMaxMB = disk ? Math.max(2048, Math.floor((disk * 0.8) / 1024) * 1024) : 262144;
+  // 用户指定时按「所在磁盘的 80%」封顶：填 1TB 但盘里只有 20GB，只会装到一半失败。
+  // 0.6.5：上限从 256GB 提到 1TB；userdata 是稀疏文件，按实际写入增长，不会立刻占满。
+  const DATA_CAP_MB = 1048576; // 1024GB
+  const dataMaxMB = disk ? Math.max(2048, Math.floor((disk * 0.8) / 1024) * 1024) : DATA_CAP_MB;
   const dataMB = wantGB > 0
-    ? clamp(Math.round(wantGB * 1024), 2048, Math.min(262144, dataMaxMB))
+    ? clamp(Math.round(wantGB * 1024), 2048, Math.min(DATA_CAP_MB, dataMaxMB))
     : autoDataMB;
 
   const gpus = gpuCandidates(emulatorVersion);

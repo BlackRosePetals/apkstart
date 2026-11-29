@@ -497,6 +497,9 @@
               <option value="64" data-i18n="v058.m0189">64 GB（50GB 级游戏）</option>
               <option value="96">96 GB</option>
               <option value="128">128 GB</option>
+              <option value="256">256 GB</option>
+              <option value="512">512 GB</option>
+              <option value="1024" data-i18n="v065.data1tb">1024 GB（1 TB 上限）</option>
             </select>
           </div>
         </div>
@@ -934,6 +937,15 @@
             磁盘紧张时把它指到另一个盘（如 D:），重启软件后生效；旧目录里的</span> <code>apkstart.avd</code> <span data-i18n="m0698">可整体搬过去再删。</span></span>
         </div>
         <div class="field">
+          <label><span data-i18n="dataDir.title">应用数据总目录（一键迁移）</span></label>
+          <div class="row">
+            <input id="setDataDir" type="text" readonly placeholder="当前数据目录" data-i18n-placeholder="dataDir.placeholder" style="flex:1" />
+            <button class="btn ghost sm" id="btnPickDataDir"><span data-i18n="m0677">浏览</span></button>
+            <button class="btn primary sm" id="btnMigrateDataDir"><span data-i18n="dataDir.migrate">迁移到该目录</span></button>
+          </div>
+          <span class="sub" id="dataDirInfo"><span data-i18n="dataDir.desc">把所有数据（设置、已装应用清单、APK、图标）一次性复制到新目录，完成后重启软件生效。旧目录会保留作为备份，确认无误后可手动删除。</span></span>
+        </div>
+        <div class="field">
           <label><span data-i18n="m0699">卸载 ApkStart</span></label>
           <div class="row">
             <button class="btn ghost sm" id="btnUninstall"><span data-i18n="m0700">一键卸载</span></button>
@@ -1011,6 +1023,27 @@
             <option value="3" data-i18n="v064.m0036">3 · 最多并存</option>
           </select>
           <span class="sub"><span data-i18n="v064.m0037">多开模式下，超过这个数量的后台应用会被挂起（保留数据、秒切回），释放内存。</span></span>
+        </div>
+
+        <div class="field switch-field">
+          <div>
+            <label><span data-i18n="magisk.title">Magisk（面具）root（实验性）</span></label>
+            <span class="sub"><span data-i18n="magisk.desc">开启后以你自备的、经 Magisk App 修补过的 ramdisk.img 启动安卓，从而获得 root / su。
+              ApkStart 不下载也不修改任何 Magisk 文件，请自行准备修补镜像；root 有安全与兼容性风险，仅用于调试。</span></span>
+          </div>
+          <input type="checkbox" id="setMagiskEnabled" class="switch" />
+        </div>
+        <div class="field">
+          <label><span data-i18n="magisk.ramdiskLabel">Magisk 修补的 ramdisk.img</span></label>
+          <div class="row">
+            <input id="setMagiskRamdisk" type="text" placeholder="选择 Magisk App 修补导出的 ramdisk.img" data-i18n-placeholder="magisk.ramdiskPlaceholder" style="flex:1" />
+            <button class="btn ghost sm" id="btnPickMagiskRamdisk"><span data-i18n="m0677">浏览</span></button>
+          </div>
+          <span class="sub" id="magiskInfo"><span data-i18n="magisk.hint">留空则关闭。修补方法见内置手册；切换 ramdisk 会让下次启动走一次冷启动（旧快照自动作废）。</span></span>
+          <div class="row" style="margin-top:8px">
+            <button class="btn ghost sm" id="btnDetectMagisk"><span data-i18n="magisk.detect">检测 root 状态</span></button>
+            <span class="inline-note" id="magiskDetectResult"></span>
+          </div>
         </div>
       </div>
     </div>
