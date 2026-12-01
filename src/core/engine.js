@@ -11,7 +11,7 @@ const { spawn, execFile } = require('child_process');
 const net = require('net');
 const fs = require('fs');
 const path = require('path');
-const { AdbClient, isUnauthorizedError } = require('./adb');
+const { AdbClient, isUnauthorizedError, guestLocaleMatches } = require('./adb');
 const store = require('./store');
 const { t } = require('./i18n');
 const { Provisioner } = require('./provision');
@@ -55,6 +55,8 @@ class Runtime {
     this._freeformReady = false;
     this._client = null;
     this._bootLog = [];
+    this._localeState = null;      // issue #162：安卓系统语言真实生效状态
+    this._localeNoticeKey = '';
     this._activeApps = new Set();  // 容器会话：当前打开的应用窗口
     // 多窗口模式下被墓碑化（force-stop 但保留数据）的后台应用；下次点开走热恢复。
     this._tombstoned = new Set();
@@ -215,6 +217,9 @@ class Runtime {
       autoProfile: this.emulator.profile ? doctor.describeProfile(this.emulator.profile) : '',
       diagnosis: this.emulator.lastDiagnosis || null,
       attempts: this.emulator.attempts || [],
+      // issue #162：系统语言「写进首选列表」≠「界面生效」，把检测结果和提示 key 送给设置页
+      locale: this._localeState || null,
+      localeNoticeKey: this._localeNoticeKey || '',
       // 「上次为什么没起来」：内存里没有就回落到落盘记录，设置页/诊断都能显示真实原因
       lastFailure: (this.emulator.lastFailure ? this.emulator.lastFailure() : null),
     };
@@ -652,15 +657,14 @@ class Runtime {
     if (!this._freeformReady) {
       try { this._freeformReady = await client.ensureFreeform(); } catch (_) { /* ignore */ }
     }
-    // 中文环境（系统语言 + 中文输入法）每次**开机**只做一次。
-    // 系统语言靠 emulator -prop 注入（SELinux 保护，运行时改不了），这里补的是
-    // 应用级 locale / 时区，以及静默装好并启用随包带的谷歌拼音输入法。
-    // 用户可在设置里关掉自动配置（engine.chineseIme=false）。
+    const locale = this.settings.engine.locale || 'zh-CN';
+    // 与时区/时间格式有关的设置每次开机都补一次；**不再写 system_locales**，
+    // 那只是首选语言列表，写进去会让后面的生效判断假阳性（issue #162）。
+    try { await client.ensureLocaleExtras(locale); } catch (e) { this.log(`区域设置跳过：${e.message}`); }
+
+    // 中文输入法独立于系统语言：用户关掉输入法开关时仍应能校正系统语言。
     if (!this._chineseReady && this.settings.engine.chineseIme !== false) {
       try {
-        const locale = this.settings.engine.locale || 'zh-CN';
-        await client.ensureChineseLocale(locale);
-        const path = require('path');
         const apk = path.join(this.appRoot, 'assets', 'PinyinIME.apk');
         const r = await client.ensureChineseIme(apk, {
           setDefault: this.settings.engine.chineseImeDefault !== false,
@@ -669,49 +673,106 @@ class Runtime {
         // 否则一次偶发的 adb 抖动就会让这台机器永远没有中文输入法。
         if (r && r.ok) this._chineseReady = true;
         this.log(`中文输入法：${r.ok ? (r.installed ? '已安装并启用' : '已就绪') : (r.reason || '未就绪')}`);
-        // -change-locale 只在「全量引导」时执行并重启 framework；从 quickboot 快照
-        // 恢复时会被跳过。旧快照是英文的，所以检测到系统语言不对就作废快照、
-        // 让下次开机冷启动一次（带 -change-locale）。之后存的新快照就是中文的，
-        // 不用再重启。marker 保证一生只纠正一次。
-        await this._ensureSystemLocale(client, locale);
       } catch (e) {
-        this.log(`中文环境初始化跳过：${e.message}`);
+        this.log(`中文输入法初始化跳过：${e.message}`);
       }
+    }
+
+    // 系统语言校正必须看 persist.sys.locale / 当前 configuration，不能看首选列表。
+    try { await this._ensureSystemLocale(client, locale); } catch (e) {
+      this.log(`系统语言检测跳过：${e.message}`);
     }
     this.startWatchdog();
   }
 
   /**
-   * 系统 UI 语言校正（一次性）。
+   * 系统 UI 语言校正（issue #162）。
    *
-   * 实测结论（很容易踩错）：-change-locale 生效后**不会**写 persist.sys.locale，
-   * ro.product.locale 也仍是镜像的 en-US；它真正改的是
-   * `settings system system_locales`（语言设置页显示「中文（中国）」，系统 UI 全中文）。
-   * 所以判断「中文是否已经生效」要看 system_locales，不是 getprop。
+   * 0.6.5 的根因：`ensureChineseLocale()` 先把 `system_locales` 写成 zh-CN，
+   * `_ensureSystemLocale()` 又把它读回来当成「界面已生效」，于是冷启动重试永远
+   * 走不到；同时 Play Store user 镜像没有 su，emulator 的 `-change-locale`
+   * （内部执行 `su 0 setprop persist.sys.locale ...`）必然失败。
    *
-   * -change-locale 只在「全量引导」时执行并重启 framework；从 quickboot 快照恢复时
-   * 会被跳过。旧快照是英文的，所以检测到不对就作废快照、让下次开机冷启动一次。
-   * 之后存的新快照就是中文的，不用再重启。marker 保证一生只纠正一次。
+   * 现在的判断只看真正决定界面语言的来源：persist.sys.locale 与当前
+   * ActivityManager configuration。首选列表只用于诊断与用户提示。
+   * 自动重试有次数与冷却时间，失败后会在界面上明确提示手动切换路径。
    */
   async _ensureSystemLocale(client, locale) {
     const fs = require('fs');
     const path = require('path');
-    const want = String(locale || 'zh-CN');
-    if (want === 'off' || want === 'en-US') return;
-    // 已经生效（system_locales 是目标语言，或语言列表里第一项是它）
-    const cur = await client.shell('settings get system system_locales', { timeout: 8000 }).catch(() => '');
-    const s = String(cur).trim();
-    if (s === want || s.indexOf(want) === 0 || /^zh[-_]/.test(s)) return;
-    const marker = path.join(store.DATA_DIR, 'locale-' + want.replace(/[^a-zA-Z0-9_-]/g, '_') + '.done');
-    if (fs.existsSync(marker)) return;
-    try {
-      fs.writeFileSync(marker, String(Date.now()));
-      this.log(`系统语言仍为 ${s || '(空)'}，作废旧快照，下次开机冷启动切到 ${want}`);
-      this.emulator.invalidateSnapshot();
-      this.emulator.forceColdBootOnNextStart();
-    } catch (e) {
-      this.log(`系统语言校正跳过：${e.message}`);
+    const want = String(locale || 'zh-CN').trim();
+    if (!want || want === 'off' || want === 'en-US') {
+      this._localeState = { want, effective: '', ok: null };
+      this._localeNoticeKey = '';
+      return;
     }
+
+    const state = await client.activeLocale().catch(() => ({
+      prop: '', preferred: '', config: '', effective: '', source: '',
+    }));
+    const effective = String(state.effective || state.prop || state.config || '').trim();
+    const ok = guestLocaleMatches(want, effective);
+    this._localeState = {
+      want,
+      effective,
+      preferred: state.preferred || '',
+      prop: state.prop || '',
+      config: state.config || '',
+      ok,
+    };
+
+    const safe = want.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const marker = path.join(store.DATA_DIR, `locale-${safe}.json`);
+    const legacy = path.join(store.DATA_DIR, `locale-${safe}.done`);
+    let rec = {};
+    try {
+      if (fs.existsSync(legacy)) {
+        const st = fs.statSync(legacy);
+        rec = { attempts: 1, lastAt: st.mtimeMs };
+        fs.rmSync(legacy, { force: true });
+      }
+      if (fs.existsSync(marker)) rec = JSON.parse(fs.readFileSync(marker, 'utf8')) || {};
+    } catch (_) { rec = {}; }
+
+    if (ok) {
+      this._localeNoticeKey = '';
+      try {
+        fs.writeFileSync(marker, JSON.stringify({ ok: true, at: Date.now(), effective }), 'utf8');
+      } catch (_) { /* 落盘失败不影响运行 */ }
+      return;
+    }
+
+    const now = Date.now();
+    const attempts = Number(rec.attempts) || 0;
+    const lastAt = Number(rec.lastAt) || 0;
+    const cooldownMs = 24 * 60 * 60 * 1000;
+    const maxAttempts = 3;
+    const changeFailed = typeof this.emulator.changeLocaleFailed === 'function'
+      ? this.emulator.changeLocaleFailed() : false;
+    this._localeNoticeKey = changeFailed ? 'v065.m0001' : 'v065.m0002';
+    this.log(`系统语言未生效：目标 ${want}，当前 ${effective || '(未知)'}，首选列表 ${state.preferred || '(空)'}`);
+
+    if (attempts >= maxAttempts && now - lastAt < cooldownMs) {
+      this.log(`系统语言自动重试已达 ${attempts} 次，24 小时内不再作废旧快照；请在安卓语言设置里手动切换`);
+      return;
+    }
+
+    const nextAttempts = attempts >= maxAttempts ? 1 : attempts + 1;
+    try {
+      fs.writeFileSync(marker, JSON.stringify({
+        ok: false,
+        attempts: nextAttempts,
+        lastAt: now,
+        effective,
+        preferred: state.preferred || '',
+        changeFailed,
+      }), 'utf8');
+    } catch (e) {
+      this.log(`系统语言重试记录写入失败：${e.message}`);
+    }
+    this.log(`作废旧快照，下次开机冷启动重试切到 ${want}（第 ${nextAttempts}/${maxAttempts} 次）`);
+    this.emulator.invalidateSnapshot();
+    this.emulator.forceColdBootOnNextStart();
   }
 
   /** 优雅停止：emulator 走控制台关机，QEMU 走 monitor */

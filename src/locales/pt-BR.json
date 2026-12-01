@@ -1401,5 +1401,8 @@
   "dataDir.done": "Dados migrados",
   "dataDir.restart": "Reinicie o ApkStart completamente para aplicar. O diretório antigo é mantido como backup.",
   "dataDir.custom": "Dados atualmente movidos para {0}; aplica após reiniciar. Use Procurar para escolher outro diretório.",
-  "v065.data1tb": "1024 GB (máx. 1 TB)"
+  "v065.data1tb": "1024 GB (máx. 1 TB)",
+  "v065.m0001": "Esta imagem não consegue alternar o idioma do sistema automaticamente. Em Configurações do Android > Sistema > Idiomas, arraste \"Chinês (Simplificado)\" para o topo.",
+  "v065.m0002": "A alternação automática não entrou em vigor; uma nova tentativa com inicialização a frio foi agendada. Se a interface continuar em inglês, ajuste o idioma do sistema Android manualmente.",
+  "v065.m0003": "Abrir configurações de idioma do Android"
 }

@@ -13,6 +13,7 @@
  */
 const assert = require('assert/strict');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 const {
   AdbClient, parseDeviceState, isUnauthorizedError, parsePmPaths,
@@ -126,6 +127,65 @@ const adbDevices = (line) => `List of devices attached\n${line}\n`;
   await atest('adb server 注入 ADB_VENDOR_KEYS 以对齐 host/guest 密钥', () => {
     const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'adb.js'), 'utf8');
     assert.ok(/ADB_VENDOR_KEYS/.test(src), '必须显式指定 adb 公钥目录');
+  });
+
+  console.log('\n[issue #162 附带：快照保存假成功]');
+  const { EmulatorEngine } = require('../src/core/emulator');
+  const snapRoot = path.join(os.tmpdir(), `apkstart-snapshot-test-${Date.now()}`);
+  const snapBase = path.join(snapRoot, 'apkstart.avd', 'snapshots', 'apkstart');
+  const pb = path.join(snapBase, 'snapshot.pb');
+  const ram = path.join(snapBase, 'ram.bin');
+  const makeEmu = () => {
+    const emu = Object.create(EmulatorEngine.prototype);
+    emu._log = [];
+    emu.provisioner = { paths: () => ({ avdHome: snapRoot }) };
+    return emu;
+  };
+  const seedSnapshot = () => {
+    fs.mkdirSync(snapBase, { recursive: true });
+    fs.writeFileSync(pb, Buffer.alloc(2048, 1));
+    fs.writeFileSync(ram, Buffer.alloc(2 * 1024 * 1024, 1));
+    const old = new Date(Date.now() - 60 * 1000);
+    fs.utimesSync(pb, old, old);
+  };
+
+  await atest('旧快照存在但 snapshot.pb 未更新 → saveSnapshotNow 返回 false', async () => {
+    seedSnapshot();
+    const emu = makeEmu();
+    emu._saveViaAdb = async () => { emu._lastSnapshotOutput = ''; return true; };
+    const ok = await emu.saveSnapshotNow('adb');
+    assert.equal(ok, false, 'snapshot.pb 没更新就不能算这次保存成功');
+  });
+
+  await atest('snapshot.pb mtime 更新且完整性合格 → saveSnapshotNow 返回 true', async () => {
+    seedSnapshot();
+    const emu = makeEmu();
+    emu._saveViaAdb = async () => {
+      fs.writeFileSync(pb, Buffer.alloc(4096, 2));
+      emu._lastSnapshotOutput = 'OK';
+      return true;
+    };
+    const ok = await emu.saveSnapshotNow('adb');
+    assert.equal(ok, true, '真实写盘应判成功');
+  });
+
+  await atest('emulator 回包 save request ignored → 即使退出码 0 也判失败', async () => {
+    seedSnapshot();
+    const emu = makeEmu();
+    emu._saveViaAdb = async () => {
+      emu._lastSnapshotOutput = 'Snapshots have been disabled by the user, save request is ignored.';
+      return true;
+    };
+    const ok = await emu.saveSnapshotNow('adb');
+    assert.equal(ok, false, '被 emulator 明确拒绝时必须判失败');
+  });
+
+  await atest('源码级：scheduleSnapshotSave 只在真的存成功后才置 _snapSaved', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'emulator.js'), 'utf8');
+    const at = src.indexOf('scheduleSnapshotSave(');
+    const blk = src.slice(at, at + 1800);
+    assert.ok(/this\._snapSaved\s*=\s*await this\.saveSnapshotNow/.test(blk), '不能再无条件写 true');
+    assert.ok(/_snapshotUpdated\(before\)/.test(src), '必须对比保存前后 snapshot.pb 指纹');
   });
 
   console.log(`\n结果：${passed} 通过，${failed} 失败\n`);

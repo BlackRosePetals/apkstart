@@ -1083,6 +1083,83 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
     assert(/setLocale/.test(html) && /setChineseIme/.test(html), '设置页要暴露语言/输入法开关');
   });
 
+  await test('issue #162：首选语言列表不能当成界面语言已生效', () => {
+    const root = path.join(__dirname, '..');
+    const adbJs = fs.readFileSync(path.join(root, 'src', 'core', 'adb.js'), 'utf8');
+    const engJs = fs.readFileSync(path.join(root, 'src', 'core', 'engine.js'), 'utf8');
+    const {
+      guestLocaleMatches, parseSystemLocales, parseConfigLocale,
+    } = require('../src/core/adb');
+    // 不再写 system_locales，避免「写进去 = 生效」的假阳性
+    assert(!/settings put system system_locales/.test(adbJs), 'adb 不能再污染首选语言列表');
+    assert(/getprop persist\.sys\.locale/.test(adbJs), '必须读取真正生效的 persist.sys.locale');
+    assert(/cmd activity get-config/.test(adbJs), '要有 ActivityManager 当前 configuration 兜底');
+    assert(!/s\.indexOf\(want\)\s*===\s*0/.test(engJs) && !/\^zh\[-_\]/.test(engJs),
+      '不能再按前缀/宽松 zh 判断生效');
+    assert(guestLocaleMatches('zh-CN', 'zh-Hans-CN'), 'zh-CN 应接受 zh-Hans-CN');
+    assert(guestLocaleMatches('zh-CN', 'zh'), '只写语言时应接受任意中文地区');
+    assert(!guestLocaleMatches('zh-CN', 'zh-TW'), '简中不能匹配繁中');
+    assert(!guestLocaleMatches('zh-CN', 'en-US'), '简中不能匹配英文');
+    assert(!guestLocaleMatches('en-US', 'zh-Hans-CN'), '英文不能匹配中文');
+    assert(parseSystemLocales('zh-Hans-CN,en-US') === 'zh-Hans-CN', '只读首选列表第一项');
+    assert(parseConfigLocale('locale=zh-Hans-CN') === 'zh-Hans-CN', '要能解析 get-config');
+    assert(parseConfigLocale('  current: zh-Hans-CN') === 'zh-Hans-CN', '要能解析 dumpsys activity locales');
+  });
+
+  await test('issue #162：只有 persist/config 命中才停止冷启动重试', async () => {
+    const { Runtime } = require('../src/core/engine');
+    const rt = Object.create(Runtime.prototype);
+    let invalidated = 0;
+    let forced = 0;
+    rt._bootLog = [];
+    rt.log = () => {};
+    rt.emulator = {
+      invalidateSnapshot: () => { invalidated += 1; },
+      forceColdBootOnNextStart: () => { forced += 1; },
+      changeLocaleFailed: () => true,
+    };
+    const preferredOnly = {
+      // activeLocale() 的 effective 只来自 prop/config；preferred 仅用于诊断。
+      activeLocale: async () => ({ prop: '', preferred: 'zh-CN', config: '', effective: '', source: 'preferred' }),
+    };
+    await rt._ensureSystemLocale(preferredOnly, 'zh-CN');
+    assert(invalidated === 1 && forced === 1, '首选列表命中但界面未生效时必须重试');
+    assert(rt._localeNoticeKey === 'v065.m0001', 'Play 镜像缺 su 要明确提示手动切换');
+    const effective = {
+      activeLocale: async () => ({
+        prop: 'zh-Hans-CN', preferred: 'zh-Hans-CN,en-US', config: '', effective: 'zh-Hans-CN', source: 'prop',
+      }),
+    };
+    await rt._ensureSystemLocale(effective, 'zh-CN');
+    assert(invalidated === 1, 'persist.sys.locale 已生效时不能再作废旧快照');
+    assert(rt._localeNoticeKey === '', '生效后要清掉警告');
+  });
+
+  await test('issue #162：重试次数落盘，三次后 24 小时冷却且到期可重试', async () => {
+    const { Runtime } = require('../src/core/engine');
+    const store = require('../src/core/store');
+    const marker = path.join(store.DATA_DIR, 'locale-zh-FR.json');
+    fs.writeFileSync(marker, JSON.stringify({ attempts: 3, lastAt: Date.now() - 60 * 1000 }), 'utf8');
+    const rt = Object.create(Runtime.prototype);
+    let invalidated = 0;
+    rt._bootLog = [];
+    rt.log = () => {};
+    rt.emulator = {
+      invalidateSnapshot: () => { invalidated += 1; },
+      forceColdBootOnNextStart: () => {},
+      changeLocaleFailed: () => false,
+    };
+    const client = {
+      activeLocale: async () => ({ prop: '', preferred: '', config: '', effective: '', source: '' }),
+    };
+    await rt._ensureSystemLocale(client, 'zh-FR');
+    assert(invalidated === 0, '冷却期内不能反复作废快照');
+    assert(rt._localeNoticeKey === 'v065.m0002', '未识别到 su 失败时用通用提示');
+    fs.writeFileSync(marker, JSON.stringify({ attempts: 3, lastAt: Date.now() - 25 * 60 * 60 * 1000 }), 'utf8');
+    await rt._ensureSystemLocale(client, 'zh-FR');
+    assert(invalidated === 1, '24 小时冷却结束后必须允许重试');
+  });
+
   await test('方向自愈：平板/横屏画面躺倒 90° 要能自动纠正', () => {
     const root = path.join(__dirname, '..');
     const engJs = fs.readFileSync(path.join(root, 'src', 'core', 'engine.js'), 'utf8');
@@ -2553,7 +2630,7 @@ const { AdbClient, friendlyInstallError, friendlyLaunchError } = require('../src
     assert(/_consoleAlive\(\)/.test(reuse), 'start() 的复用分支必须再确认控制台端口上真有机器');
     assert(/this\.proc = null;/.test(reuse), '确认没在跑就把 proc 清掉，走真正的开机流程');
     // stop() 关干净后必须丢掉启动器句柄，否则 running() 永远为 true
-    const stopFn = emuJs.slice(emuJs.indexOf('async stop('), emuJs.indexOf('async stop(') + 1800);
+    const stopFn = emuJs.slice(emuJs.indexOf('async stop('), emuJs.indexOf('async stop(') + 2600);
     assert(/killAttempt\(\)[\s\S]{0,200}this\.proc = null;/.test(stopFn), 'stop() 收尾要清掉 this.proc');
     // engine 层还要防另一种假象：模拟器刚退出时 adb 仍短时报 device，
     // isOnline() 于是判成就绪，后续命令全部 device not found。

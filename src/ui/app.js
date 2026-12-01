@@ -276,10 +276,22 @@ async function refreshStatus() {
       }
     }
 
+    renderLocaleNotice(s);
     renderSetup(s);
   } catch (e) {
     $('statusText').textContent = tr('m0032', [e.message]);
   }
+}
+
+/** issue #162：system_locales 被写入不等于界面语言生效，把真实检测结果提示给用户。 */
+function renderLocaleNotice(s) {
+  const field = $('localeNoticeField');
+  const text = $('localeNotice');
+  if (!field || !text) return;
+  const key = s && s.localeNoticeKey;
+  field.hidden = !key;
+  if (!key) return;
+  text.textContent = tr(key);
 }
 
 /* ---------------- 运行时部署（固定在设置里） ---------------- */
@@ -823,6 +835,7 @@ function bindAndroid() {
   $('btnAndroidDisplay').addEventListener('click', () => open('display'));
   $('btnAndroidSound').addEventListener('click', () => open('sound'));
   $('btnAndroidLocale').addEventListener('click', () => open('locale'));
+  $('btnLocaleNoticeSettings')?.addEventListener('click', () => open('locale'));
   $('btnAndroidApps').addEventListener('click', () => open('apps'));
 }
 
@@ -1816,7 +1829,8 @@ function bindSettings() {
   if ($('setLocale')) {
     $('setLocale').addEventListener('change', async (e) => {
       state.settings = await api.setSettings({ engine: { locale: e.target.value } });
-      toast({ title: tr('v058.m0112'), body: tr('v058.m0113'), type: 'ok' });
+      const key = (state.status && state.status.localeNoticeKey) || 'v058.m0113';
+      toast({ title: tr('v058.m0112'), body: tr(key), type: key === 'v058.m0113' ? 'ok' : 'warn' });
     });
   }
   if ($('setChineseIme')) {

@@ -173,5 +173,8 @@
  "默认：运行时目录下的 avd 文件夹": "Padrão: pasta avd dentro da pasta do ambiente Android",
  "（已选 {0}，下次启动安卓后生效）": "({0} selecionada; será aplicado na próxima inicialização do Android)",
  "界面语言已切换": "Idioma da interface alterado",
- "已立即生效；安卓系统语言不受影响": "A alteração já está em vigor; o idioma do sistema Android foi mantido"
+ "已立即生效；安卓系统语言不受影响": "A alteração já está em vigor; o idioma do sistema Android foi mantido",
+ "当前镜像不支持自动切换系统语言，请在安卓设置 → 系统 → 语言里把「简体中文」拖到第一位。": "Esta imagem não consegue alternar o idioma do sistema automaticamente. Em Configurações do Android → Sistema → Idiomas, arraste \"Chinês (Simplificado)\" para o topo.",
+ "自动切换未生效，已安排冷启动重试；若界面仍是英文，请在安卓语言设置里手动调整。": "A alternação automática não entrou em vigor; uma nova tentativa com inicialização a frio foi agendada. Se a interface continuar em inglês, ajuste o idioma do sistema Android manualmente.",
+ "打开安卓语言设置": "Abrir configurações de idioma do Android"
 }

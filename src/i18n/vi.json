@@ -591,5 +591,8 @@
  "鼠标键位": "Phím chuột",
  "（无硬件加速，将回退软件模拟）": " (không có tăng tốc phần cứng, sẽ chuyển sang giả lập phần mềm)",
  "（离线缓存）": " (bộ nhớ đệm ngoại tuyến)",
- "（离线缓存，可能不是最新）": " (bộ nhớ đệm ngoại tuyến, có thể chưa mới nhất)"
+ "（离线缓存，可能不是最新）": " (bộ nhớ đệm ngoại tuyến, có thể chưa mới nhất)",
+ "当前镜像不支持自动切换系统语言，请在安卓设置 → 系统 → 语言里把「简体中文」拖到第一位。": "Hình ảnh hiện tại không thể tự đổi ngôn ngữ hệ thống. Trong Cài đặt Android → Hệ thống → Ngôn ngữ, kéo \"Tiếng Trung (Giản thể)\" lên đầu.",
+ "自动切换未生效，已安排冷启动重试；若界面仍是英文，请在安卓语言设置里手动调整。": "Tự đổi không có hiệu lực; đã lên lịch thử lại bằng khởi động nguội. Nếu giao diện vẫn là tiếng Anh, hãy chỉnh ngôn ngữ hệ thống Android thủ công.",
+ "打开安卓语言设置": "Mở cài đặt ngôn ngữ Android"
 }

@@ -1401,5 +1401,8 @@
   "dataDir.done": "Data moved",
   "dataDir.restart": "Restart ApkStart fully to apply. The old directory is kept as a backup.",
   "dataDir.custom": "Data currently moved to {0}; applies after restart. Use Browse to pick another directory.",
-  "v065.data1tb": "1024 GB (1 TB max)"
+  "v065.data1tb": "1024 GB (1 TB max)",
+  "v065.m0001": "This image cannot switch the system language automatically. In Android Settings > System > Languages, drag \"Chinese (Simplified)\" to the top.",
+  "v065.m0002": "Automatic switching did not take effect; a cold-start retry has been scheduled. If the UI is still in English, change the Android system language manually.",
+  "v065.m0003": "Open Android language settings"
 }

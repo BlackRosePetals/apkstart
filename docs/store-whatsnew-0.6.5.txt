@@ -13,6 +13,7 @@ Partner Center 填法：Apps and games → ApkStart → 当前提交 → Store l
 · 数据目录一键迁移：以前把运行时改到 D 盘，设置/已装应用/APK/图标仍留在 C 盘。现在设置 → 文件与目录可把「应用数据总目录」一次性复制到任意盘，重启生效，旧目录保留作备份。C 盘吃紧的用户强烈建议使用，详见手册 6.14 节。
 · 安卓数据分区最高 1TB：新增 256/512/1024 GB 档位。稀疏镜像按实际写入增长，选 1TB 不会立刻占满磁盘；就地扩容保留已装应用。
 · 内存与存储优化：低内存机器（<12GB）默认不再预热安卓，常驻内存明显下降（设置里可随时开回）；窗口隐藏时停止轮询，托盘按需重建。
+· 维护更新（未升版本）：修复安卓系统语言误判；Play 镜像缺 su 时，设置页会提示手动把简体中文拖到首位。快照保存改为校验 snapshot.pb 真正更新，避免旧快照假成功。
 
 —— English (United States) ——
 
@@ -22,3 +23,4 @@ What's new in 0.6.5:
 · One-click data folder migration: previously changing the runtime directory to drive D still left settings / installed apps / APKs / icons on drive C. Now Settings → Files and folders can copy the whole app data directory to any drive at once; restarting applies it and the old folder is kept as a backup. Recommended if drive C is full; see manual section 6.14.
 · Android data partition up to 1 TB: new 256 / 512 / 1024 GB options. The sparse image grows as it is written, so choosing 1 TB does not immediately fill the disk; in-place resize keeps installed apps.
 · Memory and storage optimizations: machines with less than 12 GB RAM no longer pre-warm Android by default, noticeably reducing resident memory (can be re-enabled in Settings); polling pauses when the window is hidden and the tray rebuilds only on changes.
+· Maintenance (same version): fixed Android system-language detection; the Play image without su now shows guidance to move Chinese to the top manually. Snapshot saving verifies that snapshot.pb actually changed instead of trusting an old snapshot.

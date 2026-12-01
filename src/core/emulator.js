@@ -182,8 +182,29 @@ class EmulatorEngine {
    * emulator 会尝试加载、失败（日志 "does not have the requested snapshot"）再回退冷启动，
    * 白等几秒。这里按文件大小校验，顺手清掉空壳和旧版遗留的 default_boot（单个 3GB）。
    */
+  _snapshotPath() {
+    return path.join(this.provisioner.paths().avdHome, `${AVD_NAME}.avd`, 'snapshots', SNAPSHOT_NAME);
+  }
+
+  /** snapshot.pb 的指纹；保存前后对比它才能确认「这次真的写盘了」（issue #162 附带项）。 */
+  _snapshotStamp() {
+    try {
+      const st = fs.statSync(path.join(this._snapshotPath(), 'snapshot.pb'));
+      return { mtimeMs: st.mtimeMs, size: st.size };
+    } catch (_) {
+      return null;
+    }
+  }
+
+  _snapshotUpdated(before) {
+    const after = this._snapshotStamp();
+    if (!after || after.size <= 1024) return false;
+    if (!before || !before.size) return true;
+    return after.mtimeMs > before.mtimeMs || after.size !== before.size;
+  }
+
   hasSnapshot() {
-    const base = path.join(this.provisioner.paths().avdHome, `${AVD_NAME}.avd`, 'snapshots', SNAPSHOT_NAME);
+    const base = this._snapshotPath();
     const size = (p) => { try { return fs.statSync(p).size; } catch (_) { return 0; } };
     const pb = size(path.join(base, 'snapshot.pb'));
     // 新版 emulator（37.x）写的是 ram.bin，老版本写 ram.img。
@@ -1519,10 +1540,24 @@ class EmulatorEngine {
    */
   async saveSnapshotNow(adbPath, { timeout = 45000 } = {}) {
     if (!adbPath) return false;
+    const before = this._snapshotStamp();
+    const logMark = this._log.length;
     const ok = await this._saveViaAdb(adbPath, { timeout });
-    // emulator 的 save 命令可能在写盘中途就回 OK，这里按文件完整性再确认一次，
-    // 只有 snapshot.pb 真正落盘才算数（否则下次加载会失败并白等几秒）。
     if (!ok) return false;
+
+    // issue #162 附带项：exit 流程里 emulator 可能直接回
+    // "Snapshots have been disabled by the user, save request is ignored."
+    // 命令退出码仍是 0；只看 hasSnapshot() 会把旧快照误判成「这次存好了」。
+    const freshLog = this._log.slice(logMark).map((x) => x.line).join('\n');
+    const out = String(this._lastSnapshotOutput || '');
+    if (/snapshots have been disabled|save request is ignored|failed to save snapshot/i.test(`${out}\n${freshLog}`)) {
+      this.log('快照保存被 emulator 拒绝（save request ignored），按失败处理');
+      return false;
+    }
+    if (!this._snapshotUpdated(before)) {
+      this.log('快照命令返回成功，但 snapshot.pb 没有更新，按失败处理');
+      return false;
+    }
     return this.hasSnapshot();
   }
 
@@ -1546,8 +1581,7 @@ class EmulatorEngine {
           this.log(`跳过快照保存：磁盘剩余 ${(freeMB / 1024).toFixed(1)}GB < 需要 ${(needMB / 1024).toFixed(1)}GB`);
           return;
         }
-        await this.saveSnapshotNow(adbPath).catch(() => false);
-        this._snapSaved = true;
+        this._snapSaved = await this.saveSnapshotNow(adbPath).catch(() => false);
       }, ms);
       if (this._snapTimer.unref) this._snapTimer.unref();
     };
@@ -1575,7 +1609,15 @@ class EmulatorEngine {
     const healthy = adbPath ? await this._adbGuestHealthy(adbPath) : false;
     if (adbPath && this.snapshotWorthSaving !== false && healthy) {
       // 3GB 内存写盘要几秒到二十几秒，超时给足，别让快照写一半就被 kill 掉。
+      const before = this._snapshotStamp();
+      const logMark = this._log.length;
       await this._saveViaAdb(adbPath, { timeout: 60000 });
+      const freshLog = this._log.slice(logMark).map((x) => x.line).join('\n');
+      const out = String(this._lastSnapshotOutput || '');
+      if (/snapshots have been disabled|save request is ignored|failed to save snapshot/i.test(`${out}\n${freshLog}`)
+          || !this._snapshotUpdated(before)) {
+        this.log('关机快照保存未被确认：emulator 拒绝或 snapshot.pb 未更新');
+      }
     }
     if (!healthy && this.snapshotWorthSaving !== false) {
       this.log('关机时 guest 未授权/未就绪：将作废快照，下次冷启动重新注入调试授权');
@@ -1667,7 +1709,10 @@ class EmulatorEngine {
     }
     return new Promise((resolve) => {
       execFile(adbPath, ['-s', this.serial, 'emu', 'avd', 'snapshot', 'save', SNAPSHOT_NAME],
-        { timeout, windowsHide: true }, (err) => resolve(!err));
+        { timeout, windowsHide: true }, (err, stdout, stderr) => {
+          this._lastSnapshotOutput = `${stdout || ''}\n${stderr || ''}`;
+          resolve(!err);
+        });
     });
   }
 
@@ -1682,6 +1727,19 @@ class EmulatorEngine {
   _attemptLines(from, max = 80) {
     const lines = this._log.slice(Math.max(0, from || 0)).map((x) => x.line);
     return lines.length ? lines.slice(-max) : this.recentLog(max);
+  }
+
+  /**
+   * emulator 的 `-change-locale` 是否因镜像缺 su 而失败（issue #162）。
+   * Play Store user 镜像没有 su，日志里固定出现：
+   *   adb command '... shell su 0 setprop persist.sys.locale zh-CN ' failed:
+   *   /system/bin/sh: su: inaccessible or not found
+   * 检测到它之后不再假装自动切换成功，而是给出明确的手动切换指引。
+   */
+  changeLocaleFailed() {
+    const lines = [...this.recentLog(200), ...this.tailLogFile(200)].join('\n');
+    return /su:\s*inaccessible or not found/i.test(lines)
+      && /(persist\.sys\.locale|change.?locale)/i.test(lines);
   }
 
   /**

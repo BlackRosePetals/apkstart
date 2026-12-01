@@ -227,6 +227,61 @@ function parseStatList(text) {
   return rows;
 }
 
+/**
+ * Android locale 骨架归一化。
+ *
+ * 0.6.5 的 bug 是把目标语言写进首选列表后，
+ * 又拿 `settings get system system_locales` 当成「界面语言已生效」。
+ * 实际上那只是**首选语言列表**，界面语言看的是 `persist.sys.locale` /
+ * ActivityManager 的当前 configuration。这里统一归一，避免再把
+ * `zh-Hans-CN,en-US` 与 `zh-TW` 混为一谈。
+ */
+function normalizeGuestLocale(value) {
+  const s = String(value || '').trim().replace(/_/g, '-');
+  if (!s || /^(off|false|auto)$/i.test(s)) return '';
+  const lower = s.toLowerCase();
+  if (lower === 'zh' || lower.startsWith('zh-')) {
+    if (/hant|tw|hk|mo/.test(lower)) return 'zh-Hant';
+    return 'zh-Hans';
+  }
+  const first = lower.split('-')[0];
+  return first ? first.charAt(0).toUpperCase() + first.slice(1) : '';
+}
+
+/** want/got 是否表示同一种界面语言；只写语言时接受任意地区，写了脚本/地区后不再放宽。 */
+function guestLocaleMatches(want, got) {
+  const w = normalizeGuestLocale(want);
+  const g = normalizeGuestLocale(got);
+  if (!w || !g) return false;
+  if (w === g) return true;
+  if (!w.includes('-') || !g.includes('-')) {
+    return w.split('-')[0].toLowerCase() === g.split('-')[0].toLowerCase();
+  }
+  return false;
+}
+
+/** `settings get system system_locales` 返回的是逗号分隔列表，只有第一项代表首选语言。 */
+function parseSystemLocales(text) {
+  const s = String(text || '').trim();
+  if (!s || /^(null|none|unknown)$/i.test(s)) return '';
+  return s.split(',')[0].trim().replace(/^['"]|['"]$/g, '');
+}
+
+/** 从 `cmd activity get-config` / `dumpsys activity locales` 里取当前 locale。 */
+function parseConfigLocale(text) {
+  const s = String(text || '');
+  const patterns = [
+    /(?:^|\n)[ \t]*locale\s*[=:]\s*([A-Za-z][A-Za-z0-9_-]*)/i,
+    /\blocale\s*[=:]\s*([A-Za-z][A-Za-z0-9_-]*)/i,
+    /(?:^|\n)[ \t]*(?:current|default)\s*:\s*([A-Za-z][A-Za-z0-9_-]*)/i,
+  ];
+  for (const re of patterns) {
+    const m = re.exec(s);
+    if (m) return m[1].trim();
+  }
+  return '';
+}
+
 class AdbClient {
   constructor({ adbPath, serial }) {
     this.adbPath = adbPath || 'adb';
@@ -1131,20 +1186,54 @@ class AdbClient {
   }
 
   /**
-   * 保证系统语言是简体中文。
-   * persist.sys.locale 是 SELinux 保护的只读属性，运行时改不了（会报
-   * "Failed to set property"），真正生效靠 emulator 启动时的 -prop 注入。
-   * 这里做的是能做的部分：把应用级 locale 和时区设好，让界面立刻中文、时间正确。
+   * 补齐与系统语言相关的「可写」设置：时区和 24 小时制。
+   *
+   * 这里**故意不再写首选语言列表**：
+   * 0.6.5 就是因为把目标语言写进去后又被 `_ensureSystemLocale()` 读回来，
+   * 误判成「界面语言已生效」，导致冷启动重试永远走不到（issue #162）。
+   * 系统界面语言只能靠 emulator 的 `-change-locale` 或用户在安卓设置里
+   * 手动把目标语言拖到第一位；普通 adb shell 改不了 persist.sys.locale。
    */
-  async ensureChineseLocale(locale = 'zh-CN') {
-    const cmds = [
-      'settings put system system_locales ' + locale,
-      'setprop persist.sys.timezone Asia/Shanghai',
-      // 24 小时制 + 中文常见的日期格式
-      'settings put system time_12_24 24',
-    ];
+  async ensureLocaleExtras(locale = 'zh-CN') {
+    const want = normalizeGuestLocale(locale);
+    const cmds = ['settings put system time_12_24 24'];
+    if (!want || want.startsWith('zh')) {
+      cmds.unshift('setprop persist.sys.timezone Asia/Shanghai');
+    }
     await this.shell(cmds.join(' ; '), { timeout: 12000 }).catch(() => '');
     return true;
+  }
+
+  /** 兼容旧调用名；语义改为「只补可写设置」，不再污染 locale 检测。 */
+  async ensureChineseLocale(locale = 'zh-CN') {
+    return this.ensureLocaleExtras(locale);
+  }
+
+  /**
+   * 读取**当前真正生效**的安卓系统语言。
+   *
+   * 优先级：persist.sys.locale（系统语言设置页写出来的值）>
+   * ActivityManager 当前 configuration > 首选语言列表（仅作诊断，不判定生效）。
+   * 只读不改，避免再次制造「写进去 = 生效」的假象。
+   */
+  async activeLocale() {
+    const [propRaw, preferredRaw, configRaw] = await Promise.all([
+      this.shell('getprop persist.sys.locale', { timeout: 6000 }).catch(() => ''),
+      this.shell('settings get system system_locales', { timeout: 6000 }).catch(() => ''),
+      this.shell('cmd activity get-config', { timeout: 6000 }).catch(() => ''),
+    ]);
+    let config = parseConfigLocale(configRaw);
+    let source = config ? 'config' : '';
+    if (!config) {
+      const dump = await this.shell('dumpsys activity locales', { timeout: 8000 }).catch(() => '');
+      config = parseConfigLocale(dump);
+      if (config) source = 'dumpsys';
+    }
+    const prop = String(propRaw || '').trim();
+    const preferred = parseSystemLocales(preferredRaw);
+    if (!source && prop) source = 'prop';
+    if (!source && preferred) source = 'preferred';
+    return { prop, preferred, config, effective: prop || config || '', source };
   }
 
   /** 当前逻辑分辨率（横屏切换后窗口要按它算宽高比） */
@@ -1191,4 +1280,5 @@ class AdbClient {
 module.exports = {
   AdbClient, AdbError, parseStatList, friendlyInstallError, friendlyLaunchError,
   componentArg, parseResolvedActivity, parseDeviceState, isUnauthorizedError, parsePmPaths,
+  normalizeGuestLocale, guestLocaleMatches, parseSystemLocales, parseConfigLocale,
 };
