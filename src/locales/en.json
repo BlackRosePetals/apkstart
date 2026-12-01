@@ -1416,5 +1416,9 @@
   "v065.data1tb": "1024 GB (1 TB max)",
   "v065.m0001": "This image cannot switch the system language automatically. In Android Settings > System > Languages, drag \"Chinese (Simplified)\" to the top.",
   "v065.m0002": "Automatic switching did not take effect; a cold-start retry has been scheduled. If the UI is still in English, change the Android system language manually.",
-  "v065.m0003": "Open Android language settings"
+  "v065.m0003": "Open Android language settings",
+  "store.dataDir.driveGone.title": "The drive holding your data folder is not connected",
+  "store.dataDir.driveGone.detail": "Your data folder was set to {0}, but that drive is missing this time (removable disk unplugged or network share offline). ApkStart is temporarily using the default folder {1}, which is why the app list and settings look empty. Your original data is not lost — reconnect the drive and restart to see it. Please do not install apps here before that, or the data will be split in two.",
+  "store.dataDir.folderGone.title": "The previous data folder no longer exists",
+  "store.dataDir.folderGone.detail": "Your data folder was set to {0}, but that folder no longer exists (deleted or renamed). ApkStart is temporarily using the default folder {1}. To recover it, restore the original folder and restart, or pick a data folder again in Settings > Files and folders."
 }

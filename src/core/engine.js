@@ -460,7 +460,8 @@ class Runtime {
 
   /** 空闲时保存 quickboot 快照：只在没有应用窗口时写盘，避免和应用启动抢 I/O */
   _armSnapshotSave(delay = 20000) {
-    if (!this.emulator.running()) return;
+    // 接管来的实例（running() 为 false）同样要存快照，否则这次会话一直用旧快照
+    if (!this.emulator.running() && !this.emulator.adopted) return;
     this.emulator.scheduleSnapshotSave(this.adbPath(), {
       delay,
       isIdle: () => this._activeApps.size === 0,
@@ -479,7 +480,7 @@ class Runtime {
    * 断网状态，每次都要重连一遍。这里显式绕过空闲判断，一次写盘换之后次次省。
    */
   forceSnapshotSave(delay = 3000) {
-    if (!this.emulator.running()) return;
+    if (!this.emulator.running() && !this.emulator.adopted) return;
     this.emulator.scheduleSnapshotSave(this.adbPath(), { delay, isIdle: () => true });
   }
 
@@ -997,6 +998,10 @@ class Runtime {
       }
       this.emuSerial = serial;
       this.emulator.port = port;
+      // 记下「接管来的」：running() 只看本进程句柄，会一直是 false，
+      // 而快照保存 / 方向自愈 / 显示收敛都以它为闸门。不标记的话，
+      // 「第二次打开 ApkStart 之后」这些后台自愈会整体失效（平板又躺 90°）。
+      this.emulator.markAdopted(port, serial);
       store.saveSettings({ device: serial });
       onLog(`已接管正在运行的运行时（${serial}）`);
       // eslint-disable-next-line no-await-in-loop
@@ -1266,7 +1271,10 @@ class Runtime {
    * 只在真的不一致时写 settings，正常情况下每 60 秒只有一次只读 shell。
    */
   async _healOrientation() {
-    if (!this.emulator || !this.emulator.running()) return;
+    // 接管来的模拟器没有本地 proc 句柄（running() 为 false），但它确实在跑。
+    // 只用 running() 会让「第二次启动软件」之后方向自愈完全停摆 ——
+    // 表现就是平板模式用着用着又躺成 90°。
+    if (!this.emulator || !(await this.emulator.isAlive())) return;
     const wantLand = !!this.settings.display.landscape;
     const panelLand = typeof this.emulator.panelLandscape === 'function'
       ? this.emulator.panelLandscape() : null;

@@ -1416,5 +1416,9 @@
   "v065.data1tb": "1024 GB (máx. 1 TB)",
   "v065.m0001": "Esta imagem não consegue alternar o idioma do sistema automaticamente. Em Configurações do Android > Sistema > Idiomas, arraste \"Chinês (Simplificado)\" para o topo.",
   "v065.m0002": "A alternação automática não entrou em vigor; uma nova tentativa com inicialização a frio foi agendada. Se a interface continuar em inglês, ajuste o idioma do sistema Android manualmente.",
-  "v065.m0003": "Abrir configurações de idioma do Android"
+  "v065.m0003": "Abrir configurações de idioma do Android",
+  "store.dataDir.driveGone.title": "A unidade da pasta de dados não está conectada",
+  "store.dataDir.driveGone.detail": "Sua pasta de dados estava em {0}, mas essa unidade não está disponível agora (pen drive removido ou unidade de rede offline). O ApkStart está usando temporariamente a pasta padrão {1}, por isso a lista de apps e as configurações parecem vazias. Seus dados não foram perdidos — reconecte a unidade e reinicie. Não instale aplicativos aqui antes disso, ou os dados ficarão divididos em dois.",
+  "store.dataDir.folderGone.title": "A pasta de dados anterior não existe mais",
+  "store.dataDir.folderGone.detail": "Sua pasta de dados estava em {0}, mas ela não existe mais (foi excluída ou renomeada). O ApkStart está usando temporariamente a pasta padrão {1}. Para recuperar, restaure a pasta original e reinicie, ou escolha outra pasta em Configurações > Arquivos e pastas."
 }

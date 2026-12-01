@@ -90,7 +90,7 @@ tbody tr:nth-child(even){background:#fbfcfd}
 </aside>
 <main>
 <h1 id="apkstart-产品使用手册与问题解决方案">ApkStart 产品使用手册与问题解决方案</h1>
-<blockquote>版本：v0.6.5 · 平台：Windows 10/11 x64 · 更新：2026-11-29  ApkStart 是一个 Windows 上的安卓应用运行器：<strong>让安卓应用像 Windows 原生软件一样安装、出现在桌面、双击即用。</strong> 本手册先教你怎么用，再按「症状」给出可照做的解决方案。所有步骤都对应软件里真实存在的按钮和菜单。</blockquote>
+<blockquote>版本：v0.6.6 · 平台：Windows 10/11 x64 · 更新：2026-12-01  ApkStart 是一个 Windows 上的安卓应用运行器：<strong>让安卓应用像 Windows 原生软件一样安装、出现在桌面、双击即用。</strong> 本手册先教你怎么用，再按「症状」给出可照做的解决方案。所有步骤都对应软件里真实存在的按钮和菜单。</blockquote>
 <hr/>
 <h2 id="目录">目录</h2>
 <ol><li><a href="#1-30-秒看懂-apkstart">30 秒看懂 ApkStart</a></li><li><a href="#2-安装与首次启动">安装与首次启动</a></li><li><a href="#3-日常使用">日常使用</a></li><li><a href="#4-理解三个核心概念看懂报错的关键">理解三个核心概念（看懂报错的关键）</a></li><li><a href="#5-遇到问题先做这一步体检与自动检测">遇到问题先做这一步：体检与自动检测</a></li><li><a href="#6-常见问题解决方案">常见问题解决方案</a></li></ol>
@@ -273,7 +273,9 @@ ApkStart.exe --launch &lt;包名&gt;
 <p><strong>一键迁移数据目录</strong>：以前把「运行时目录」改到 D 盘，.settings / 已装应用清单 / APK / 图标仍留在 C 盘，C 盘照样被占满。现在可以整体搬迁：</p>
 <ol><li>设置 → 文件与目录 → <strong>应用数据总目录</strong>，点「浏览」选一个新目录（如 <code>D:\ApkStartData</code>）。</li><li>点「迁移到该目录」，确认后 ApkStart 会把<strong>所有数据一次性复制</strong>到新目录。</li><li><strong>完全退出并重新打开 ApkStart</strong> 生效。旧目录会保留作备份，确认新目录一切正常后可手动删除旧目录释放 C 盘空间。</li></ol>
 <blockquote>迁移是复制不是移动：中途失败也不会丢数据。若新目录已存在 ApkStart 数据，会拒绝覆盖，请先换一个空目录。</blockquote>
+<blockquote><strong>数据目录所在磁盘没接上怎么办？</strong> 如果把数据目录放到了移动硬盘或公司网络共享，插拔之后启动 ApkStart 时它会提示「数据目录所在的磁盘没有连接 / 原数据目录已不存在」。这时软件会临时使用默认目录（<code>%APPDATA%\apkstart</code>），所以应用列表和设置看起来是空的 —— <strong>原数据没有丢</strong>，把磁盘接回来再启动即可。在那之前请不要在临时目录里重新安装应用，否则会分成两份数据。若原文件夹确实被删了，把备份恢复回原路径，或在设置里重新指定数据目录。</blockquote>
 <p><strong>安卓数据分区最高 1TB</strong>：设置 → 性能与资源 → <strong>安卓数据分区</strong>，新增 256 / 512 / <strong>1024 GB（1TB）</strong> 档位。数据分区是稀疏镜像，按实际写入增长，填 1024GB <strong>不会立刻占用 1TB 磁盘</strong>；真正占用随你装的应用增长。上限仍受「所在磁盘剩余空间的 80%」约束，避免把磁盘填死。改大后点「立即扩容」就地完成，已装应用与存档保留。</p>
+<blockquote>扩容到 256GB 以上时，文件系统调整（<code>resize2fs</code>）在机械盘上可能需要几分钟到十几分钟，期间请勿强制结束 ApkStart 或断电。0.6.6 起超时上限已放宽到 30 分钟，不会再在中途被掐断。</blockquote>
 <hr/>
 <h2 id="7-命令行参考">7. 命令行参考</h2>
 <pre><code>ApkStart.exe                          打开主界面
@@ -290,7 +292,7 @@ ApkStart.exe --launch &lt;包名&gt;          直接启动应用（桌面快捷�
 <ol><li><strong>诊断报告</strong>：设置 → 诊断与修复 → 导出诊断报告；</li><li><strong>app.log 最后 20 行</strong>：<code>%APPDATA%\ApkStart\logs\app.log</code>；</li><li><strong>你的版本与形态</strong>：如"商店版 0.6.5"或"完整便携版 0.6.5"。</li></ol>
 <ul><li>GitHub：&lt;https://github.com/RoutineMiku/apkstart&gt;（Issues / Releases）</li><li>Gitee：&lt;https://gitee.com/daily-miku/apkstart&gt;</li></ul>
 <hr/>
-<p>*本手册对应 v0.6.5，随版本更新。若界面文案与此处略有出入，以软件内实际显示为准。*</p>
+<p>*本手册对应 v0.6.6，随版本更新。若界面文案与此处略有出入，以软件内实际显示为准。*</p>
 </main>
 </div>
 <div class="btnbar"><button onclick="window.print()">打印 / 存为 PDF</button></div>

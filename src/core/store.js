@@ -46,20 +46,45 @@ const DEFAULT_DATA_DIR = STORE_BUILD
   : path.join(process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'), 'apkstart');
 const DATA_DIR_FILE = path.join(DEFAULT_DATA_DIR, 'data-dir.txt');
 
+/**
+ * 指针失效时的告警信息（null = 一切正常）。
+ *
+ * 真实场景：用户把数据目录搬到了 D 盘 / 移动硬盘 / 网络共享，第二天没插盘
+ * 或没连公司网就开机。旧逻辑 `if (!fs.existsSync(raw)) return DEFAULT_DATA_DIR`
+ * 会**静默**回落到 %APPDATA%\apkstart —— 用户看到的是「设置全变默认、应用全没了」，
+ * 很容易误以为软件把数据删了；更糟的是接下来写进去的 apps.json / settings.json
+ * 会在默认目录里另起一份，等原盘插回来就变成两套数据互相覆盖。
+ *
+ * 所以这里把「指针在、目标不可达」单独记下来，交给上层在界面上说清楚；
+ * 回落本身仍然保留（否则一块盘没插就完全打不开软件）。
+ */
+let DATA_DIR_ALERT = null;
+
 function resolveDataDir() {
-  try {
-    const raw = fs.readFileSync(DATA_DIR_FILE, 'utf8').trim();
-    if (!raw || !path.isAbsolute(raw)) return DEFAULT_DATA_DIR;
-    // 指针指向的默认目录本身就是空转，直接回落，避免形成自引用。
-    if (path.normalize(raw).toLowerCase() === path.normalize(DEFAULT_DATA_DIR).toLowerCase()) {
-      return DEFAULT_DATA_DIR;
-    }
-    // 目标必须存在且像个数据目录（有 settings.json 或能被创建），否则视为失效。
-    if (!fs.existsSync(raw)) return DEFAULT_DATA_DIR;
-    return raw;
-  } catch (_) {
+  let raw = '';
+  try { raw = fs.readFileSync(DATA_DIR_FILE, 'utf8').trim(); } catch (_) {
+    return DEFAULT_DATA_DIR;   // 没有指针 = 用户没搬过，正常
+  }
+  if (!raw || !path.isAbsolute(raw)) return DEFAULT_DATA_DIR;
+  // 指针指向的默认目录本身就是空转，直接回落，避免形成自引用。
+  if (path.normalize(raw).toLowerCase() === path.normalize(DEFAULT_DATA_DIR).toLowerCase()) {
     return DEFAULT_DATA_DIR;
   }
+  try {
+    if (fs.existsSync(raw)) return raw;
+  } catch (_) { /* 下面统一按不可达处理 */ }
+  // 区分「盘不在」和「文件夹被删」：前者多半是移动硬盘/网络盘没接，后者用户自己删的
+  let driveMissing = false;
+  try {
+    const root = path.parse(raw).root;
+    driveMissing = !!root && !fs.existsSync(root);
+  } catch (_) { /* ignore */ }
+  DATA_DIR_ALERT = {
+    pointer: raw,
+    driveMissing,
+    defaultDir: DEFAULT_DATA_DIR,
+  };
+  return DEFAULT_DATA_DIR;
 }
 
 const DATA_DIR = resolveDataDir();
@@ -276,8 +301,40 @@ function readJson(file, fallback) {
 function writeJson(file, data) {
   ensureDirs();
   const tmp = file + '.tmp';
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8');
-  fs.renameSync(tmp, file);
+  const text = JSON.stringify(data, null, 2);
+  fs.writeFileSync(tmp, text, 'utf8');
+  /**
+   * Windows 上「rename 覆盖已有文件」不是原子无痛操作：OneDrive 同步的文件、
+   * 杀软实时扫描、以及另一个进程刚好在读这个文件，都会让 MoveFileEx 返回
+   * EPERM/EBUSY。旧实现只调一次 renameSync，一旦失败就整条抛出去 ——
+   * 用户点「保存」看不出任何变化（设置没写进去），下一次再点也可能失败。
+   *
+   * 这里改成：先留一份 .bak，再退避重试；实在改不了名就直接覆盖写。
+   * 覆盖写不原子，但比「设置悄悄丢掉」好得多，而且 .bak 保留了上一版可回滚。
+   */
+  try {
+    if (fs.existsSync(file)) fs.copyFileSync(file, file + '.bak');
+  } catch (_) { /* 备份失败不影响主流程 */ }
+  const sleepSync = (ms) => {
+    try {
+      const sab = new Int32Array(new SharedArrayBuffer(4));
+      Atomics.wait(sab, 0, 0, ms);
+    } catch (_) { /* 环境不支持就跳过等待 */ }
+  };
+  let lastErr = null;
+  for (let i = 0; i < 4; i += 1) {
+    try { fs.renameSync(tmp, file); return; } catch (e) { lastErr = e; }
+    sleepSync(8 * (i + 1));
+  }
+  try {
+    // 目标被独占：直接写内容，至少让这次的修改生效
+    fs.writeFileSync(file, text, 'utf8');
+    try { fs.rmSync(tmp, { force: true }); } catch (_) { /* ignore */ }
+    return;
+  } catch (_) {
+    // 保留 tmp，下一次写可能就能改名成功；抛出原始错误让调用方知道没保存
+    throw lastErr || new Error(`write ${file} failed`);
+  }
 }
 
 /** 递归复制目录（含空目录）；逐文件复制，避开受管 shell 对整树操作的拦截。 */
@@ -342,9 +399,15 @@ const store = {
       defaultDir: DEFAULT_DATA_DIR,
       pointerFile: DATA_DIR_FILE,
       pointer,
+      // 指针写了但目标不可达：界面必须明确说出来，不能假装什么都没发生
+      pointerMissing: !!DATA_DIR_ALERT,
+      driveMissing: !!(DATA_DIR_ALERT && DATA_DIR_ALERT.driveMissing),
       custom: path.normalize(DATA_DIR).toLowerCase() !== path.normalize(DEFAULT_DATA_DIR).toLowerCase(),
     };
   },
+
+  /** 数据目录指针失效时的原始信息（null = 正常）。main.js 据此给出启动告警。 */
+  get dataDirAlert() { return DATA_DIR_ALERT; },
 
   /**
    * 把整个应用数据目录搬到新位置（issue #14/#35/#104）。

@@ -2632,6 +2632,22 @@ function bindEvents() {
 
 /* ---------------- 启动 ---------------- */
 
+/** 带重试的取值：主进程刚起来 / 正在解压镜像时，单次 IPC 超时很常见 */
+async function loadWithRetry(fn, tries = 3) {
+  let lastErr;
+  for (let i = 0; i < tries; i += 1) {
+    try {
+      // eslint-disable-next-line no-await-in-loop
+      return await fn();
+    } catch (e) {
+      lastErr = e;
+      // eslint-disable-next-line no-await-in-loop
+      await new Promise((r) => setTimeout(r, 400 * (i + 1)));
+    }
+  }
+  throw lastErr;
+}
+
 async function init() {
   await window.i18n.ready;
   bindEvents();
@@ -2642,14 +2658,35 @@ async function init() {
   bindAndroid();
   bindWelcome();
   bindLanguagePicker();
-  state.settings = await api.getSettings();
-  await refreshStatus();
-  await refreshApps();
+  // 下面每一步都可能失败（IPC 超时、运行时还没部署完），但**不能再让异常把
+  // startPolling() 一起跳过**：旧实现里任何一步抛错，界面就永久停在初始状态，
+  // 用户只能重启软件。现在逐个兜住，保证轮询一定起来、下一轮会自动补上状态。
+  try {
+    state.settings = await loadWithRetry(() => api.getSettings());
+  } catch (e) {
+    toast({ title: tr('m0372'), body: e.message, type: 'error' });
+  }
+  await refreshStatus().catch(() => {});
+  await refreshApps().catch(() => {});
   refreshAndroid();
-  selfCheck();
+  selfCheck().catch(() => {});
+  // 数据目录指针指向的盘没接上时，界面必须说清楚「数据没丢，是盘不在」，
+  // 否则用户看到空的应用列表会以为软件把数据删了。
+  api.info().then((info) => {
+    if (info && info.dataDirWarning) {
+      toast({
+        title: info.dataDirWarningTitle || tr('m0372'),
+        body: info.dataDirWarning,
+        type: 'error',
+        sticky: true,
+      });
+    }
+  }).catch(() => {});
   // 首次打开先选语言；选完这次不弹欢迎卡，下次再弹，避免两层遮罩叠加。
-  const needLang = await maybeShowLanguagePicker();
-  if (!needLang) maybeShowWelcome();
+  try {
+    const needLang = await maybeShowLanguagePicker();
+    if (!needLang) maybeShowWelcome();
+  } catch (_) { /* 引导失败不影响主界面 */ }
   startPolling();
 }
 

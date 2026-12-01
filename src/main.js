@@ -1690,16 +1690,34 @@ function startNotifier() {
 // ---------------- IPC ----------------
 
 function registerIpc() {
-  ipcMain.handle('app:info', () => ({    version: app.getVersion(),
-    isDev: IS_DEV,
-    dataDir: store.DATA_DIR,
-    runtimeDir: runtime.provisioner.paths().root,
-    diskFreeMB: (() => {
-      try { return require('./core/doctor').freeDiskMB(runtime.provisioner.paths().root); } catch (_) { return 0; }
-    })(),
-    exe: process.execPath,
-    packaged: app.isPackaged,
-  }));
+  ipcMain.handle('app:info', () => {
+    // 数据目录指针写了、但目标盘/目录不可达（移动硬盘没插、网络盘没连、
+    // 目录被删）：DATA_DIR 已经回落到默认目录，必须让界面把原因说出来，
+    // 否则用户看到空的应用列表会以为数据被删了。
+    const alert = store.dataDirAlert;
+    let dataDirWarning = '';
+    let dataDirWarningTitle = '';
+    if (alert) {
+      dataDirWarningTitle = t(alert.driveMissing ? 'store.dataDir.driveGone.title' : 'store.dataDir.folderGone.title');
+      dataDirWarning = t(
+        alert.driveMissing ? 'store.dataDir.driveGone.detail' : 'store.dataDir.folderGone.detail',
+        [alert.pointer, store.DATA_DIR],
+      );
+    }
+    return {
+      version: app.getVersion(),
+      isDev: IS_DEV,
+      dataDir: store.DATA_DIR,
+      dataDirWarning,
+      dataDirWarningTitle,
+      runtimeDir: runtime.provisioner.paths().root,
+      diskFreeMB: (() => {
+        try { return require('./core/doctor').freeDiskMB(runtime.provisioner.paths().root); } catch (_) { return 0; }
+      })(),
+      exe: process.execPath,
+      packaged: app.isPackaged,
+    };
+  });
 
   // 启动方式（开机自启 / 双击打开）：欢迎卡据此决定是否自动弹出
   ipcMain.handle('app:startupInfo', () => {

@@ -633,10 +633,22 @@ class EmulatorEngine {
     const bin = path.join(path.dirname(this.locate().emulatorExe), 'bin64');
     const exe = path.join(bin, 'resize2fs.exe');
     if (!fs.existsSync(exe)) throw new Error(t('emulator.resize2fsMissing'));
+    // 超时按镜像大小给。以前固定 180s：分区设到 256GB/1TB 时，机械盘上的
+    // resize2fs 要跑十几分钟，被 spawnSync 中途 kill 掉，留下「文件撑到 1TB、
+    // 文件系统还是 8GB」的半成品 —— 用户看到的就是「设了 1TB 还是装不下」。
+    let sizeMB = 0;
+    try { sizeMB = fs.statSync(img).size / 1048576; } catch (_) { /* 取不到就按默认 */ }
+    // 大约 1 秒 / 60MB，下限 3 分钟，上限 30 分钟
+    const timeout = Math.max(180000, Math.min(1800000, Math.round(sizeMB * 1000 / 60)));
     const r = spawnSync(exe, [img], {
-      cwd: bin, windowsHide: true, encoding: 'utf8', timeout: 180000,
+      cwd: bin, windowsHide: true, encoding: 'utf8', timeout,
     });
-    if (r.status !== 0) throw new Error(t('emulator.resize2fsFailed', [(r.stderr || '').trim() || r.status]));
+    if (r.status !== 0) {
+      // 超时的 stderr 是空的、status 是 null，直接把 "null" 抛给用户毫无信息量
+      const why = r.error ? r.error.message
+        : ((r.stderr || '').trim() || `exit ${r.status}`);
+      throw new Error(t('emulator.resize2fsFailed', [why]));
+    }
   }
 
   /** emulator 依赖这些环境变量定位 SDK / AVD；中文路径一律转 8.3 短路径 */
@@ -782,6 +794,8 @@ class EmulatorEngine {
 
   /** 拉起单个进程（不做开机等待，开机等待在 start() 的 probe 循环里） */
   spawnOnce(plan, { headless, onLog, logFile }) {
+    // 本进程要自己拉机器了：之前「接管」的标记作废，避免 isAlive() 把旧端口当成本机
+    this._adopted = null;
     const loc = this.locate();
     const env = this.env(loc.root, plan);
     const args = this.buildArgs({
@@ -1532,6 +1546,31 @@ class EmulatorEngine {
   running() { return !!(this.proc && !this.proc.killed); }
 
   /**
+   * 记下「这台机器不是本进程拉起来的，是接管来的」。
+   *
+   * 接管场景很常见：上次 ApkStart 退出时模拟器还活着，这次启动直接连上去复用
+   * （省掉一次 20 多秒冷启动）。但接管来的实例没有 spawn 句柄，`running()`
+   * 永远是 false —— 而快照保存、方向自愈、显示状态收敛都以 running() 为闸门，
+   * 于是「第二次打开软件后，平板模式又开始 90° 躺着 / 快照再也不更新」。
+   * 这里单独记一笔，供 isAlive() 使用；running() 的语义保持不变（只看本进程句柄）。
+   */
+  markAdopted(port, serial) {
+    this._adopted = { port: Number(port) || this.port, serial: serial || '', at: Date.now() };
+    return this._adopted;
+  }
+
+  get adopted() { return !!this._adopted; }
+
+  /** 进程活着，或者是接管来的且控制台端口仍有响应 */
+  async isAlive() {
+    if (this.running()) return true;
+    if (!this._adopted) return false;
+    const alive = await this._anyEmulatorPortAlive();
+    if (!alive) this._adopted = null;   // 机器已经关了，别再假装活着
+    return alive;
+  }
+
+  /**
    * 保存 quickboot 快照（下次开机直接恢复内存状态，像 WSA/应用宝的快速启动）。
    *
    * 时机很重要：以前的实现是开机后 6 秒就存，正好和用户点开应用抢磁盘 I/O
@@ -1571,7 +1610,10 @@ class EmulatorEngine {
     const arm = (ms) => {
       this._snapTimer = setTimeout(async () => {
         this._snapTimer = null;
-        if (!this.running()) return;
+        // 接管来的实例没有 proc 句柄，running() 为 false，但它确实在跑：
+        // 只用 running() 会让「第二次打开软件」之后整场都不再存快照。
+        // eslint-disable-next-line no-await-in-loop
+        if (!(await this.isAlive())) return;
         if (!isIdle()) { arm(15000); return; }
         // 磁盘余量不够写快照（内存大小 + 1GB 余量）就跳过：硬写只会把磁盘写满，
         // 进而让下一次开机直接失败。快照只影响启动速度，不写也不影响数据。
@@ -1641,6 +1683,7 @@ class EmulatorEngine {
     // 关干净了就把启动器句柄丢掉。留着它会让 running() 永远返回 true、
     // start() 以为还能复用（见 start() 里的注释）。
     this.proc = null;
+    this._adopted = null;
     // 进程已退出，这时再作废它可能在退出时自动存的毒快照。顺序很重要：必须放在
     // emu kill + 端口关闭之后，否则它会把刚删的快照又写回来。
     if (!healthy && this.snapshotWorthSaving !== false) {

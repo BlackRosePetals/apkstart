@@ -188,6 +188,61 @@ const adbDevices = (line) => `List of devices attached\n${line}\n`;
     assert.ok(/_snapshotUpdated\(before\)/.test(src), '必须对比保存前后 snapshot.pb 指纹');
   });
 
+  console.log('\n[接管来的实例：running() 之外还要有 isAlive()]');
+
+  await atest('接管后 running() 仍为 false，但 isAlive() 承认它在跑', async () => {
+    const emu = makeEmu();
+    emu.proc = null;
+    assert.equal(emu.running(), false, '没有本进程句柄');
+    assert.equal(emu.adopted, false);
+    emu.markAdopted(5554, 'emulator-5554');
+    assert.equal(emu.adopted, true, '接管后要记下来');
+    emu._anyEmulatorPortAlive = async () => true;
+    assert.equal(await emu.isAlive(), true, '端口还活着就是活着');
+  });
+
+  await atest('接管实例已经关机时 isAlive() 返回 false，并清掉标记', async () => {
+    const emu = makeEmu();
+    emu.proc = null;
+    emu.markAdopted(5554, 'emulator-5554');
+    emu._anyEmulatorPortAlive = async () => false;
+    assert.equal(await emu.isAlive(), false);
+    assert.equal(emu.adopted, false, '机器没了就不该继续假装接管中');
+  });
+
+  await atest('没有接管也没有句柄时不会去探测端口', async () => {
+    const emu = makeEmu();
+    emu.proc = null;
+    let probed = 0;
+    emu._anyEmulatorPortAlive = async () => { probed += 1; return true; };
+    assert.equal(await emu.isAlive(), false);
+    assert.equal(probed, 0, '什么都没跑时不该多花一次 TCP 探测');
+  });
+
+  await atest('源码级：快照与方向自愈不能再只用 running() 当闸门', () => {
+    const emuSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'emulator.js'), 'utf8');
+    const engSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'engine.js'), 'utf8');
+    const snapAt = emuSrc.indexOf('scheduleSnapshotSave(');
+    assert.ok(/await this\.isAlive\(\)/.test(emuSrc.slice(snapAt, snapAt + 900)),
+      'scheduleSnapshotSave 要用 isAlive');
+    const healAt = engSrc.indexOf('async _healOrientation(');
+    assert.ok(/await this\.emulator\.isAlive\(\)/.test(engSrc.slice(healAt, healAt + 400)),
+      '_healOrientation 要用 isAlive');
+    assert.ok(/markAdopted/.test(engSrc), 'adoptExisting 要标记接管');
+  });
+
+  console.log('\n[1TB 数据分区：resize2fs 超时按镜像大小给]');
+
+  await atest('源码级：resize2fs 不再写死 180s，且超时报错可读', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'src', 'core', 'emulator.js'), 'utf8');
+    const at = src.indexOf('_resize2fs(img) {');
+    assert.ok(at > 0, '找不到 _resize2fs 定义');
+    const blk = src.slice(at, at + 1200);
+    assert.ok(!/timeout:\s*180000\s*,/.test(blk), '不能再固定 180s（1TB 会被中途 kill）');
+    assert.ok(/Math\.max\(180000/.test(blk), '超时下限仍是 3 分钟');
+    assert.ok(/r\.error/.test(blk), '超时要给出 error 文本，而不是把 null 抛给用户');
+  });
+
   console.log(`\n结果：${passed} 通过，${failed} 失败\n`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => {

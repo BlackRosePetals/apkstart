@@ -114,6 +114,45 @@ const read = (...p) => fs.readFileSync(path.join(__dirname, '..', ...p), 'utf8')
     assert(/fitWindow\(/.test(main.slice(start, start + 1200)));
   });
 
+  console.log('\n[跨机器 · 数据目录指针失效]');
+
+  const storeSrc = read('src', 'core', 'store.js');
+  test('指针指向的盘不在时不能再静默回落', () => {
+    assert(/DATA_DIR_ALERT/.test(storeSrc), '必须记录指针失效');
+    assert(/driveMissing/.test(storeSrc), '要区分「盘不在」与「目录被删」');
+    const start = storeSrc.indexOf('function resolveDataDir()');
+    const body = storeSrc.slice(start, start + 1400);
+    assert(/DATA_DIR_ALERT\s*=\s*\{/.test(body), '不可达时要留下告警记录，而不是 return 默认目录就走');
+  });
+
+  test('指针失效会随 app:info 送到界面', () => {
+    assert(/store\.dataDirAlert/.test(main), 'app:info 必须读 store.dataDirAlert');
+    assert(/dataDirWarning/.test(main), 'app:info 要返回可直接展示的告警文案');
+    const app = read('src', 'ui', 'app.js');
+    assert(/dataDirWarning/.test(app), '界面要消费这条告警');
+  });
+
+  test('四语种都有数据目录告警文案', () => {
+    for (const loc of ['zh-CN', 'en', 'pt-BR', 'ru']) {
+      const j = JSON.parse(read('src', 'locales', `${loc}.json`));
+      for (const k of ['store.dataDir.driveGone.title', 'store.dataDir.driveGone.detail',
+        'store.dataDir.folderGone.title', 'store.dataDir.folderGone.detail']) {
+        assert.ok(j[k], `${loc} 缺少 ${k}`);
+      }
+      assert(/\{0\}/.test(j['store.dataDir.driveGone.detail']), `${loc} 文案要带原路径占位符`);
+    }
+  });
+
+  console.log('\n[跨机器 · 设置写入]');
+
+  test('writeJson 在目标被占用时要重试而不是直接抛', () => {
+    const start = storeSrc.indexOf('function writeJson(');
+    const body = storeSrc.slice(start, start + 1500);
+    assert(/renameSync/.test(body), '保持原子改名');
+    assert(/for \(let i = 0; i < 4/.test(body), '改名失败要重试（OneDrive / 杀软会短暂占用）');
+    assert(/\.bak/.test(body), '覆盖前要留一份备份');
+  });
+
   console.log(`\n结果：${passed} 通过，${failed} 失败\n`);
   process.exit(failed ? 1 : 0);
 })();
