@@ -85,7 +85,10 @@ const HW_SCRIPT = (diskLetter = 'C') => [
   // 数据目录所在卷：换机器时最容易踩的两个坑都在这里
   //   - exFAT / FAT32：不支持 4GB 以上单文件与稀疏文件，ext4 镜像和快照会写坏；
   //   - 网络盘 / U 盘（DriveType 4 / 2）：AVD 的锁与快照要求本地磁盘语义。
-  `$vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${diskLetter}:'" | Select-Object -First 1 FileSystem,DriveType;`,
+  // UNC 路径（域账户的漫游配置/文件夹重定向）没有盘符，直接当网络盘处理。
+  diskLetter
+    ? `$vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${diskLetter}:'" | Select-Object -First 1 FileSystem,DriveType;`
+    : '$vol = $null;',
   // 内存完整性（HVCI）：开着的时候 AEHD 驱动会被内核拒绝加载，表现为
   // 「驱动装了但模拟器还是提示没有加速」。读不到就是 unknown，不当成开启。
   '$hvci = $null;',
@@ -122,13 +125,22 @@ function dateToISO(v) {
   return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : '';
 }
 
-/** 从目录路径里取盘符字母（默认 C）。只保留一个字母，避免把任意路径拼进脚本。 */
+/**
+ * 从目录路径里取盘符字母（默认 C）。只保留一个字母，避免把任意路径拼进脚本。
+ *
+ * UNC（`\\server\share\...`）返回空字符串：企业域账户的 `%APPDATA%` 经常被
+ * 文件夹重定向到网络共享，这时根本不存在盘符。以前这里会从 "server" 里
+ * 抓到一个 `S:`，查出来是别的本地盘，把「数据目录在网络盘上」这个最关键的
+ * 结论直接漏掉。
+ */
 function diskLetterOf(dir) {
+  const p = String(dir || '');
+  if (/^\\\\[^\\]/.test(p)) return '';
   const root = (() => {
-    try { return path.parse(String(dir || '')).root; } catch (_) { return ''; }
+    try { return path.parse(p).root; } catch (_) { return ''; }
   })();
-  const m = /[A-Za-z]/.exec(root);
-  return m ? m[0].toUpperCase() : 'C';
+  const m = /^([A-Za-z]):/.exec(root);
+  return m ? m[1].toUpperCase() : 'C';
 }
 
 /**
@@ -211,6 +223,8 @@ async function collect({ accel = null, dataDir = '' } = {}) {
   const vol = (raw && raw.vol) || {};
   const disk = {
     letter: diskLetterOf(dataDir),
+    // UNC（\\server\share）：域账户的 %APPDATA% 被重定向到网络共享时就是这种
+    unc: /^\\\\[^\\]/.test(String(dataDir || '')),
     fileSystem: String(vol.FileSystem || '').toUpperCase(),
     // 2=可移动 3=本地 4=网络；0/未知不参与判断
     driveType: Number(vol.DriveType) || 0,
@@ -509,17 +523,22 @@ function evaluate({ hw = {}, settings = {}, edition = 'installer' } = {}) {
   // 6.3 数据目录所在卷：ext4 镜像 + 快照要求本地 NTFS
   const disk = hw.disk || {};
   const fsName = String(disk.fileSystem || '').toUpperCase();
-  const netOrRemovable = disk.driveType === 4 || disk.driveType === 2;
+  const netOrRemovable = disk.driveType === 4 || disk.driveType === 2 || disk.unc === true;
   const badFs = fsName && !/^(NTFS|REFS)$/.test(fsName);
   if (netOrRemovable || badFs) {
-    const what = netOrRemovable
-      ? (disk.driveType === 4 ? t('preflight.disk-fs.network') : t('preflight.disk-fs.removable'))
-      : fsName;
+    const what = disk.unc
+      ? t('preflight.disk-fs.network')
+      : (disk.driveType === 4
+        ? t('preflight.disk-fs.network')
+        : disk.driveType === 2 ? t('preflight.disk-fs.removable') : fsName);
+    const where = disk.unc
+      ? t('preflight.disk-fs.unc')
+      : t('preflight.disk-fs.drive', [disk.letter || 'C']);
     add({
       key: 'disk-fs',
       level: 'warn',
       title: t('preflight.disk-fs.title'),
-      detail: t('preflight.disk-fs.detail', [disk.letter || 'C', what]),
+      detail: t('preflight.disk-fs.detail', [where, what]),
       action: null,
     });
   }
@@ -599,4 +618,6 @@ module.exports = {
   recommendResources,
   recommendGpu,
   psJson,
+  diskLetterOf,
+  probeDataPath,
 };

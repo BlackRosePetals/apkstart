@@ -294,6 +294,18 @@ const clone = (o) => JSON.parse(JSON.stringify(o));
     assert.equal(preflight.evaluate({ hw }).items.find((i) => i.key === 'disk-fs'), undefined);
   });
 
+  test('UNC 数据目录（域账户被重定向到网络共享）按网络盘处理', () => {
+    // 企业域里 %APPDATA% 常被文件夹重定向到 \\server\users\...，没有盘符。
+    // 旧实现会从 server 里抓一个 S:，去查本地 S 盘，结论直接漏掉。
+    assert.equal(preflight.diskLetterOf('\\\\server\\share\\apkstart'), '');
+    assert.equal(preflight.diskLetterOf('D:\\ApkStartData'), 'D');
+    const hw = hwBase();
+    hw.disk = { letter: '', unc: true, fileSystem: 'NTFS', driveType: 0 };
+    const it = preflight.evaluate({ hw }).items.find((i) => i.key === 'disk-fs');
+    assert.ok(it, 'UNC 必须提示');
+    assert.ok(/UNC/.test(it.detail), '提示里要说明是网络共享');
+  });
+
   test('非 ASCII 路径 + 8.3 关闭：判 bad；短名可用则不报', () => {
     const hw = hwBase();
     hw.dataPath = { nonAscii: true, shortOk: false };
