@@ -61,6 +61,22 @@ function versionNumbers(v) {
 }
 
 /**
+ * 从显卡名称判断厂商。纯函数，便于单测，也供 preflight 复用。
+ *
+ * 不能只匹配英文关键字：中文/日文/韩文系统里 Intel 显卡叫
+ * 「英特尔(R) UHD Graphics」「インテル UHD」「인텔 UHD」，NVIDIA 叫「英伟达」；
+ * 只认英文就会在这些机器上返回 unknown，进而选错渲染后端。
+ * 匹配顺序按「独显优先」——虚拟显卡名字里可能同时出现 intel。
+ */
+function gpuVendorOf(name) {
+  const s = String(name || '');
+  if (/nvidia|geforce|rtx\s|gtx\s|quadro|英伟达/i.test(s)) return 'nvidia';
+  if (/(?<!virtual\s)(amd|radeon|rx\s\d)|超威/i.test(s)) return 'amd';
+  if (/intel|uhd\s|iris|arc\s|英特尔|インテル|인텔/i.test(s)) return 'intel';
+  return 'unknown';
+}
+
+/**
  * 检测 GPU 厂商（NVIDIA / AMD / Intel），用于调整渲染后端优先级。
  * 只在 Windows 上查 WMI；其他平台返回 'unknown'。
  * 结果缓存 10 分钟，避免每次 chooseProfile 都 spawn wmic。
@@ -74,9 +90,14 @@ function detectGpuVendor() {
     // wmic 在 Win11 24H2+ 已被移除，改用 PowerShell Get-CimInstance
     let names = '';
     try {
+      // 强制 UTF-8 输出：中文 Windows 的 GPU 名是「英特尔(R) UHD Graphics」这种
+      // 本地化字符串，PowerShell 5.1 默认按 OEM 代码页（936/932/866）输出，
+      // Node 按 utf8 读会变成乱码，后面的厂商关键字就全都匹配不上 ——
+      // 换台非英文系统的机器，渲染后端选择就会退化成 unknown。
       names = execFileSync('powershell.exe', [
         '-NoProfile', '-Command',
-        '(Get-CimInstance Win32_VideoController).Name -join "|"',
+        'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }; '
+        + '(Get-CimInstance Win32_VideoController).Name -join "|"',
       ], { encoding: 'utf8', windowsHide: true, timeout: 8000 });
     } catch (_) {
       // 回退到 wmic（老系统仍可用）
@@ -85,12 +106,7 @@ function detectGpuVendor() {
           { encoding: 'utf8', windowsHide: true, timeout: 5000 });
       } catch (__) { /* ignore */ }
     }
-    const lower = String(names).toLowerCase();
-    let vendor = 'unknown';
-    // 优先匹配独显（NVIDIA/AMD），虚拟显示适配器排在后面
-    if (/nvidia|geforce|rtx\s|gtx\s/.test(lower)) vendor = 'nvidia';
-    else if (/(?<!virtual\s)(amd|radeon|rx\s\d)/.test(lower)) vendor = 'amd';
-    else if (/intel|uhd\s|iris|arc\s/.test(lower)) vendor = 'intel';
+    const vendor = gpuVendorOf(names);
     _gpuVendorCache = { vendor, at: Date.now() };
     return vendor;
   } catch (_) {
@@ -596,7 +612,7 @@ function vcRedistOk() {
 
 module.exports = {
   hostInfo, freeDiskMB, isAsciiPath, shortPath, lcdFor, liteProfile,
-  versionNumbers, gpuCandidates, detectGpuVendor, chooseProfile, planVariants,
+  versionNumbers, gpuCandidates, detectGpuVendor, gpuVendorOf, chooseProfile, planVariants,
   overridesFromSettings, autoProfile,
   freePortPair, freeAdbPort, snapshotKey, imageIdentity,
   diagnose, describeProfile, writeReport, vcRedistOk,

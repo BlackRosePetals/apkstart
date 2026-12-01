@@ -16,6 +16,7 @@ const { parseApk } = require('./core/apk');
 const { drawAppIcon } = require('./core/png');
 const orientation = require('./core/orientation');
 const i18n = require('./core/i18n');
+const { fitWindow } = require('./core/geometry');
 
 // 品牌 Logo（build/render-logo.js 生成）；缺失时回退到程序化绘制的旧版图标
 const LOGO_DIR = path.join(__dirname, 'ui', 'assets');
@@ -856,12 +857,61 @@ const MSIX_ACCEL_HINT = () => t('v058.m0007')
 
 // ---------------- 主窗口 ----------------
 
+/**
+ * 把窗口拉回「至少有一半可见」的位置。
+ *
+ * 典型换机场景：笔记本在工位接了 27 寸外接屏，窗口拖到副屏；
+ * 拔掉外接屏回家开机，这个窗口的坐标就落在了一块不存在的屏幕上 ——
+ * Windows 不会报错，但用户看不到窗口，托盘点了也没反应，只能任务管理器杀掉。
+ * 改变系统缩放（125% → 150%）同样会让原本贴边的窗口被挤出去。
+ *
+ * 只在可见面积不足一半时才动手，避免用户故意把窗口放在屏幕边缘时被“纠正”。
+ */
+function clampWindowIntoDisplays(win) {
+  if (!win || win.isDestroyed() || win.isMinimized() || win.isMaximized() || win.isFullScreen()) return;
+  const b = win.getBounds();
+  const area = (r) => Math.max(0, r.width) * Math.max(0, r.height);
+  let visible = 0;
+  for (const d of screen.getAllDisplays()) {
+    const a = d.workArea;
+    const w = Math.min(b.x + b.width, a.x + a.width) - Math.max(b.x, a.x);
+    const h = Math.min(b.y + b.height, a.y + a.height) - Math.max(b.y, a.y);
+    if (w > 0 && h > 0) visible += w * h;
+  }
+  if (area(b) > 0 && visible / area(b) >= 0.5) return;
+  const p = screen.getPrimaryDisplay().workArea;
+  const box = fitWindow(b, p, { minWidth: 480, minHeight: 360, margin: 16 });
+  try { win.setBounds({ x: box.x, y: box.y, width: box.width, height: box.height }); } catch (_) { /* 窗口正在关 */ }
+}
+
+let displaysHooked = false;
+function hookDisplayChanges() {
+  if (displaysHooked) return;
+  displaysHooked = true;
+  const recheck = () => {
+    clampWindowIntoDisplays(mainWindow);
+    clampWindowIntoDisplays(manualWindow);
+  };
+  screen.on('display-removed', recheck);
+  screen.on('display-metrics-changed', recheck);
+}
+
 function createWindow({ show = true } = {}) {
+  // 窗口尺寸按「当前显示器可用区」算，不写死。
+  // 小屏 / 高缩放的机器上（1366×768@150% → 逻辑 911×512）写死的 1140×740
+  // 会把窗口顶出屏幕，而 minHeight 560 比可用高度还大，用户根本缩不回来，
+  // 表现为“设置页底部的按钮点不到”。见 geometry.fitWindow 的说明。
+  const workArea = screen.getPrimaryDisplay().workArea;
+  const winBox = fitWindow(
+    {
+      width: Number(process.env.APKSTART_WIN_W) || 1140,
+      height: Number(process.env.APKSTART_WIN_H) || 740,
+    },
+    workArea,
+    { minWidth: 900, minHeight: 560, margin: 16 },
+  );
   mainWindow = new BrowserWindow({
-    width: Number(process.env.APKSTART_WIN_W) || 1140,
-    height: Number(process.env.APKSTART_WIN_H) || 740,
-    minWidth: 900,
-    minHeight: 560,
+    ...winBox,
     show: false,
     backgroundColor: '#f7f8fa',
     frame: false,
@@ -907,6 +957,7 @@ function createWindow({ show = true } = {}) {
   });
 
   if (IS_DEV) mainWindow.webContents.openDevTools({ mode: 'detach' });
+  hookDisplayChanges();
   return mainWindow;
 }
 
@@ -915,6 +966,8 @@ function showWindow() {
   setAumid(APP_AUMID);
   if (!mainWindow) createWindow();
   if (mainWindow.isMinimized()) mainWindow.restore();
+  // 窗口可能因为拔掉副屏/改缩放落在屏幕外：显示前先拉回可见区
+  clampWindowIntoDisplays(mainWindow);
   mainWindow.show();
   mainWindow.focus();
 }
@@ -945,11 +998,15 @@ function openManual(payload = {}) {
 
   try {
     if (!manualWindow || manualWindow.isDestroyed()) {
+      // 手册窗口同样按屏幕可用区收敛：小屏笔记本上 1080×780 会超出底部，
+      // 用户看不到“关闭/下一步”，误以为手册卡死。
+      const manualBox = fitWindow(
+        { width: 1080, height: 780 },
+        screen.getPrimaryDisplay().workArea,
+        { minWidth: 720, minHeight: 520, margin: 16 },
+      );
       manualWindow = new BrowserWindow({
-        width: 1080,
-        height: 780,
-        minWidth: 720,
-        minHeight: 520,
+        ...manualBox,
         show: false,
         backgroundColor: '#ffffff',
         autoHideMenuBar: true,
@@ -1679,8 +1736,10 @@ function registerIpc() {
       .map((a) => ({
         ...a,
         running: running.includes(a.package),
+        // 图标路径同样要走 pathToFileURL：数据目录在 `D:\我的应用#1` 这类
+        // 含中文/#/百分号的路径时，手拼的 file:// 会解析失败，图标一片空白。
         iconUrl: a.iconPath && fs.existsSync(a.iconPath)
-          ? `file:///${a.iconPath.replace(/\\/g, '/').replace(/ /g, '%20')}`
+          ? require('url').pathToFileURL(a.iconPath).href
           : null,
         shortcutExists: a.shortcutPath ? fs.existsSync(a.shortcutPath) : false,
       }))
@@ -1907,7 +1966,7 @@ function registerIpc() {
     const preflight = require('./core/preflight');
     let accel = { ok: false, kind: 'none' };
     try { accel = await runtime.provisioner.emulatorAccel(); } catch (_) { /* 运行时还没部署 */ }
-    const hw = await preflight.collect({ accel });
+    const hw = await preflight.collect({ accel, dataDir: store.DATA_DIR });
     const edition = store.STORE_BUILD ? 'store' : 'installer';
     const report = preflight.evaluate({ hw, settings: store.getSettings(), edition });
     return { ok: true, hw, report, edition };
@@ -1922,7 +1981,7 @@ function registerIpc() {
     const drv = require('./core/drivers');
     let accel = { ok: false, kind: 'none' };
     try { accel = await runtime.provisioner.emulatorAccel(); } catch (_) { /* ignore */ }
-    const hw = await preflight.collect({ accel });
+    const hw = await preflight.collect({ accel, dataDir: store.DATA_DIR });
     const edition = store.STORE_BUILD ? 'store' : 'installer';
     const report = preflight.evaluate({ hw, settings: store.getSettings(), edition });
     const patch = sanitizeResourcePatch(report.patch);
@@ -2156,8 +2215,20 @@ function registerIpc() {
           hint: t('m0426', [runtime.provisioner.paths().root, free]), fix: 'disk',
         });
       }
-      const rtDir = runtime.provisioner.paths().root;
-      if (!doctor.isAsciiPath(rtDir)) {
+      // 中文/特殊字符路径：runtime 和 AVD 都会被 emulator 用到。
+      // 只有「非 ASCII 且 8.3 短名也拿不到」才是真会起不来的情况 ——
+      // emulator 启动时已经用 doctor.shortPath() 转短名了，短名可用就不该吓用户。
+      // 8.3 被 `fsutil 8dot3name set 1` 关掉的机器（不少“优化教程”会这么教）
+      // 才是真正需要改目录的那批。
+      let paths = {};
+      try { paths = runtime.provisioner.paths(); } catch (_) { /* 未部署 */ }
+      const riskyPaths = [paths.root, paths.avdHome, store.DATA_DIR]
+        .filter((d) => d && !doctor.isAsciiPath(d))
+        .filter((d) => {
+          const short = doctor.shortPath(d);
+          return !short || short === d || !doctor.isAsciiPath(short);
+        });
+      if (riskyPaths.length) {
         issues.push({
           code: 'pathRuntime', severity: 'warn', title: t('m0427'),
           hint: t('m0428'), fix: 'path',
@@ -2857,6 +2928,25 @@ function registerIpc() {
   });
 
   ipcMain.handle('shell:open', (_e, url) => shell.openExternal(url));
+  /**
+   * 用系统默认程序打开一个本地目录 / 文件。
+   *
+   * 渲染层以前用 `window.open('file:///' + p)` 打开数据目录，这在路径含
+   * 中文、空格、`#`、`%` 时会失败或被截断（中文用户名很常见），用户点了
+   * 「打开数据目录」半天没反应。交给主进程的 shell.openPath 走资源管理器，
+   * 不做任何 URL 解析，哪台机器、什么路径都一致。
+   */
+  ipcMain.handle('shell:openPath', async (_e, p) => {
+    const target = String(p || '');
+    if (!target || !path.isAbsolute(target)) return { ok: false, error: 'invalid-path' };
+    try {
+      if (!fs.existsSync(target)) return { ok: false, error: 'missing' };
+      const err = await shell.openPath(target);
+      return err ? { ok: false, error: err } : { ok: true };
+    } catch (e) {
+      return { ok: false, error: e.message };
+    }
+  });
   // 内置手册：渲染层只说「哪个故障/哪个主题」，主进程解析成受信任的本地章节
   ipcMain.handle('manual:open', (_e, payload) => openManual(payload || {}));
 

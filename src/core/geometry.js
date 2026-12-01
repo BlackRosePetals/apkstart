@@ -26,4 +26,59 @@ function physicalRect(rect, scaleFactor) {
   };
 }
 
-module.exports = { physicalRect };
+/**
+ * 把窗口尺寸夹进屏幕可用区，并算出居中坐标。
+ *
+ * 为什么要单独做一层：主窗口原来是写死的 1140×740 / min 900×560。这在开发机
+ * （1920×1080@100%，逻辑 1920×1080）上正好，但换到别的 PC 就会出事：
+ *   - 1366×768 @150% → workArea 只有 911×512 逻辑像素，740 高的窗口有 228px
+ *     在屏幕外，而 minHeight=560 又比整个可用高度还大，用户**没法把窗口缩小**
+ *     → 底部的「开始 / 设置」按钮永远点不到，表现就是“软件打不开/界面不全”。
+ *   - 1920×1080 @200% → 960×540，同样装不下 740。
+ *   - 1280×720 @100% → 可用 1280×680，高度差 60px。
+ *
+ * 所以窗口尺寸必须以 workArea 为准，且 minWidth/minHeight 也必须被压到可用区
+ * 以内 —— 只压初始尺寸不压最小尺寸，用户一拖动窗口又会跳回去。
+ *
+ * 纯函数，不依赖 Electron，便于在 CI 里直接测。
+ *
+ * @param {{width?:number,height?:number}} size 期望的客户区尺寸（DIP）
+ * @param {{x?:number,y?:number,width?:number,height?:number}} area 显示器 workArea（DIP）
+ * @param {{margin?:number,minWidth?:number,minHeight?:number}} [opts]
+ * @returns {{width:number,height:number,minWidth:number,minHeight:number,x:number,y:number}}
+ */
+function fitWindow(size, area, opts = {}) {
+  const margin = Number.isFinite(opts.margin) ? Math.max(0, opts.margin) : 24;
+  const aw = Math.max(1, Number(area && (area.width || area.w)) || 1920);
+  const ah = Math.max(1, Number(area && (area.height || area.h)) || 1080);
+  const ax = Number(area && area.x) || 0;
+  const ay = Number(area && area.y) || 0;
+
+  // 可用区：四周留白，但给一个下限，避免极小屏算出 0
+  const availW = Math.max(320, aw - margin * 2);
+  const availH = Math.max(240, ah - margin * 2);
+
+  const wantW = Number(size && size.width) || 1140;
+  const wantH = Number(size && size.height) || 740;
+  const width = Math.round(Math.min(wantW, availW));
+  const height = Math.round(Math.min(wantH, availH));
+
+  // 最小尺寸不能超过可用区，也不能超过窗口本身（否则 Windows 会把窗口撑大）
+  const minWidth = Math.round(Math.min(
+    Number(opts.minWidth) || 640, availW, width,
+  ));
+  const minHeight = Math.round(Math.min(
+    Number(opts.minHeight) || 480, availH, height,
+  ));
+
+  return {
+    width,
+    height,
+    minWidth: Math.max(320, minWidth),
+    minHeight: Math.max(240, minHeight),
+    x: Math.round(ax + (aw - width) / 2),
+    y: Math.round(ay + (ah - height) / 2),
+  };
+}
+
+module.exports = { physicalRect, fitWindow };

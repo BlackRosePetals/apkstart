@@ -2348,7 +2348,9 @@ function bindSettings() {
   $('btnOpenData').addEventListener('click', async () => {
     const info = await api.info();
     const dir = info.runtimeDir || info.dataDir;
-    window.open(`file:///${dir.replace(/\\/g, '/')}`);
+    // 交给主进程用资源管理器打开：window.open('file:///' + dir) 在中文用户名、
+    // 含空格/#/% 的路径上会打不开或被截断。
+    await api.openPath(dir);
   });
   $('btnBrowseRuntimeDir').addEventListener('click', async () => {
     const info = await api.info();
@@ -2378,7 +2380,7 @@ function bindSettings() {
     $('btnOpenAvdDir').addEventListener('click', async () => {
       const info = await api.dataInfo().catch(() => null);
       const dir = (info && info.avdDir) || (await api.info()).dataDir;
-      window.open(`file:///${String(dir).replace(/\\/g, '/')}`);
+      await api.openPath(String(dir));
     });
   }
 

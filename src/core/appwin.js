@@ -9,6 +9,7 @@
 const { BrowserWindow, screen, nativeImage } = require('electron');
 const fs = require('fs');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const { hookOptions } = require('./pointer');
 const store = require('./store');
 const { physicalRect } = require('./geometry');
@@ -25,7 +26,16 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function iconUrl(p) {
   if (!p || !fs.existsSync(p)) return '';
-  return `file:///${p.replace(/\\/g, '/').replace(/ /g, '%20')}?v=${fs.statSync(p).mtimeMs}`;
+  // 必须走 pathToFileURL，而不是手动把反斜杠换成 /、把空格换成 %20：
+  // 用户把数据目录放在 `D:\我的应用\#1工具` 这类路径时，手拼的 file:// 会被
+  // 浏览器按 URL 语法解析 —— `#` 之后全变 fragment、`%` 触发非法转义、
+  // 中文和 `?` 也会被截断，结果是「应用图标空白」。pathToFileURL 会正确
+  // 百分号编码这些字符，并且跨平台（Windows 盘符 / UNC 都能处理）。
+  try {
+    return `${pathToFileURL(p).href}?v=${fs.statSync(p).mtimeMs}`;
+  } catch (_) {
+    return '';
+  }
 }
 
 class AppWindow {

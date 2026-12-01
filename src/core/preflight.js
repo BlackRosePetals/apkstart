@@ -28,6 +28,25 @@ const { t } = require('./i18n');
 // ---------------- 探测 ----------------
 
 /**
+ * 让 PowerShell 的输出固定成 UTF-8。
+ *
+ * Windows PowerShell 5.1 把 stdout 重定向到管道时用的是「控制台输出编码」，
+ * 默认是系统 OEM 代码页：中文系统 936、日文 932、俄文 866、英文 437。
+ * Node 端一律按 utf8 解码 —— 在中文机器上只是个别字段变问号，但在日文/俄文
+ * 机器上会把整段 JSON 解成乱码或非法序列，JSON.parse 直接失败，表现为
+ * 「体检页面一片空白 / 什么硬件都读不到」。
+ *
+ * 只设置 [Console]::OutputEncoding，不动 $OutputEncoding（后者只影响管道输入）。
+ * 加 try 是因为极少数宿主没有控制台，设置会抛错，不能因此让整段脚本失败。
+ */
+const PS_UTF8 = 'try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch { }; ';
+
+/** 去掉可能出现在开头的 BOM（某些 PowerShell 宿主会写） */
+function stripBom(s) {
+  return String(s || '').replace(/^\uFEFF/, '');
+}
+
+/**
  * 跑一段快捷脚本（Windows 的 powershell.exe），取 JSON；失败/超时返回 null。
  *
  * 用异步 execFile 而不是 execFileSync：脚本启动 + 两条 CIM 查询要 1~2 秒，
@@ -39,10 +58,10 @@ function psJson(script, timeout = 15000) {
     try {
       const { execFile } = require('child_process');
       execFile('powershell.exe', [
-        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script,
+        '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', PS_UTF8 + script,
       ], { encoding: 'utf8', windowsHide: true, timeout }, (err, stdout) => {
         if (err) { resolve(null); return; }
-        const t = String(stdout || '').trim();
+        const t = stripBom(stdout).trim();
         if (!t) { resolve(null); return; }
         try { resolve(JSON.parse(t)); } catch (_) { resolve(null); }
       });
@@ -52,7 +71,7 @@ function psJson(script, timeout = 15000) {
   });
 }
 
-const HW_SCRIPT = [
+const HW_SCRIPT = (diskLetter = 'C') => [
   '$ErrorActionPreference = "SilentlyContinue";',
   '$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1 Name,NumberOfCores,NumberOfLogicalProcessors,VirtualizationFirmwareEnabled,VMMonitorModeExtensions,SecondLevelAddressTranslationExtensions;',
   '$cs = Get-CimInstance Win32_ComputerSystem | Select-Object -First 1 HypervisorPresent,TotalPhysicalMemory;',
@@ -63,7 +82,15 @@ const HW_SCRIPT = [
   '  $v = (Get-ItemProperty $_.PSPath -Name "HardwareInformation.qwMemorySize" -ErrorAction SilentlyContinue)."HardwareInformation.qwMemorySize";',
   '  if ($v -and $v -gt $vram) { $vram = $v }',
   '};',
-  '[pscustomobject]@{ cpu = $cpu; cs = $cs; gpu = $gpu; vram = $vram } | ConvertTo-Json -Depth 6 -Compress',
+  // 数据目录所在卷：换机器时最容易踩的两个坑都在这里
+  //   - exFAT / FAT32：不支持 4GB 以上单文件与稀疏文件，ext4 镜像和快照会写坏；
+  //   - 网络盘 / U 盘（DriveType 4 / 2）：AVD 的锁与快照要求本地磁盘语义。
+  `$vol = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='${diskLetter}:'" | Select-Object -First 1 FileSystem,DriveType;`,
+  // 内存完整性（HVCI）：开着的时候 AEHD 驱动会被内核拒绝加载，表现为
+  // 「驱动装了但模拟器还是提示没有加速」。读不到就是 unknown，不当成开启。
+  '$hvci = $null;',
+  'try { $hvci = (Get-ItemProperty "HKLM:\\SYSTEM\\CurrentControlSet\\Control\\DeviceGuard\\Scenarios\\HypervisorEnforcedCodeIntegrity" -Name Enabled -ErrorAction Stop).Enabled } catch { };',
+  '[pscustomobject]@{ cpu = $cpu; cs = $cs; gpu = $gpu; vram = $vram; vol = $vol; hvci = $hvci } | ConvertTo-Json -Depth 6 -Compress',
 ].join(' ');
 
 const FEATURE_SCRIPT = [
@@ -95,18 +122,45 @@ function dateToISO(v) {
   return /^\d{4}-\d{2}-\d{2}/.test(s) ? s.slice(0, 10) : '';
 }
 
+/** 从目录路径里取盘符字母（默认 C）。只保留一个字母，避免把任意路径拼进脚本。 */
+function diskLetterOf(dir) {
+  const root = (() => {
+    try { return path.parse(String(dir || '')).root; } catch (_) { return ''; }
+  })();
+  const m = /[A-Za-z]/.exec(root);
+  return m ? m[0].toUpperCase() : 'C';
+}
+
+/**
+ * 数据目录的可移植性探测（纯 Node，不拉起进程）。
+ *
+ * Windows 版 emulator / QEMU 对非 ASCII 路径很敏感，我们已经有 shortPath()
+ * 把中文路径转成 8.3 短名。但短名可以被 `fsutil 8dot3name set 1` 全局关掉，
+ * 而很多「系统优化教程」就是这么教的 —— 在那台机器上 shortPath 原样返回中文
+ * 路径，模拟器就会起不来。只有在短名也不可用时才值得报警，否则是误报。
+ */
+function probeDataPath(dir) {
+  const p = String(dir || '');
+  const ascii = /^[\x20-\x7e]*$/.test(p);
+  if (!p || ascii) return { nonAscii: false, shortOk: true };
+  let short = '';
+  try { short = require('./doctor').shortPath(p); } catch (_) { /* 探测失败按不可用处理 */ }
+  const shortOk = !!short && short !== p && /^[\x20-\x7e]*$/.test(short);
+  return { nonAscii: true, shortOk, short: shortOk ? short : '' };
+}
+
 /**
  * 探测本机硬件与虚拟化状态。
  *
  * 任何一项查不到都返回 null/0，**绝不让探测失败拖垮调用方**：
  * 查不到就是「未知」，体检项里会写「读不到」，而不是编一个结论。
  *
- * @param {object} o { accel } accel 由 provisioner.emulatorAccel() 传入，避免重复拉起 emulator
+ * @param {object} o { accel, dataDir } accel 由 provisioner.emulatorAccel() 传入；dataDir 用来查数据目录所在卷
  * @returns {object} hw
  */
-async function collect({ accel = null } = {}) {
+async function collect({ accel = null, dataDir = '' } = {}) {
   const [raw, feats] = process.platform === 'win32'
-    ? await Promise.all([psJson(HW_SCRIPT), psJson(FEATURE_SCRIPT)])
+    ? await Promise.all([psJson(HW_SCRIPT(diskLetterOf(dataDir))), psJson(FEATURE_SCRIPT)])
     : [null, null];
   const cpu = (raw && raw.cpu) || {};
   const cs = (raw && raw.cs) || {};
@@ -116,10 +170,9 @@ async function collect({ accel = null } = {}) {
   const usable = gpus.filter((g) => g && g.Name && !/microsoft basic|remote display|virtual display/i.test(g.Name));
   const gpu = (usable[0] || gpus[0]) || {};
   const name = String(gpu.Name || '');
-  let vendor = 'unknown';
-  if (/nvidia|geforce|rtx\s|gtx\s|quadro/i.test(name)) vendor = 'nvidia';
-  else if (/(?<!virtual\s)(amd|radeon|rx\s\d)/i.test(name)) vendor = 'amd';
-  else if (/intel|uhd\s|iris|arc\s/i.test(name)) vendor = 'intel';
+  // 非英文系统里显卡名是本地化的（英特尔 / インテル / 인텔），统一的识别逻辑
+  // 放在 doctor.gpuVendorOf，避免这里和 detectGpuVendor 各写一套、各漏一种语言。
+  const vendor = require('./doctor').gpuVendorOf(name);
 
   const ramBytes = Number(gpu.AdapterRAM) || 0;
   const qw = Number((raw && raw.vram) || 0);
@@ -153,6 +206,21 @@ async function collect({ accel = null } = {}) {
     const v = feats && feats[k];
     return v ? String(v).toLowerCase() : 'unknown';
   };
+
+  // 数据目录所在卷 / 路径可移植性（换机器时才会变的两项）
+  const vol = (raw && raw.vol) || {};
+  const disk = {
+    letter: diskLetterOf(dataDir),
+    fileSystem: String(vol.FileSystem || '').toUpperCase(),
+    // 2=可移动 3=本地 4=网络；0/未知不参与判断
+    driveType: Number(vol.DriveType) || 0,
+  };
+  const hvciRaw = raw ? raw.hvci : null;
+  const security = {
+    // 只有明确的 1 / true 才算开启；读不到（null）保持 unknown
+    hvci: hvciRaw === 1 || hvciRaw === true ? true : (hvciRaw === 0 || hvciRaw === false ? false : null),
+  };
+  const dataPath = probeDataPath(dataDir || process.env.APPDATA || os.homedir());
 
   return {
     platform: process.platform,
@@ -192,6 +260,9 @@ async function collect({ accel = null } = {}) {
       accelOk,
       accelKind: accel && accel.ok ? String(accel.kind || 'whpx') : 'none',
     },
+    disk,
+    security,
+    dataPath,
   };
 }
 
@@ -349,7 +420,7 @@ function evaluate({ hw = {}, settings = {}, edition = 'installer' } = {}) {
       action: null,
     });
   } else {
-    const integrated = /radeon\s+(graphics|vega)|uhd|iris|hd\s+graphics|vega/i.test(gpu.name);
+    const integrated = /radeon\s+(graphics|vega)|uhd|iris|hd\s+graphics|vega|核芯显卡|内蔵グラフィックス/i.test(gpu.name);
     const vram = gpu.vramMB
       ? t('preflight.vram', [(gpu.vramMB / 1024).toFixed(1), integrated ? t('preflight.vramIntegrated') : ''])
       : t('preflight.vramUnknown');
@@ -402,6 +473,65 @@ function evaluate({ hw = {}, settings = {}, edition = 'installer' } = {}) {
       level: 'warn',
       title: t('preflight.os-old.title', [build]),
       detail: t('preflight.os-old.detail'),
+      action: null,
+    });
+  }
+
+  // ---- 6. 换一台机器才会暴露的环境问题 ----
+  // 这些项在开发机上永远是「正常」，只有装到别人的 PC 上才可能触发；
+  // 提前在体检里说清楚，比让用户拿着「启动失败」去猜要好。
+
+  // 6.1 ARM64 Windows（骁龙本 / 部分二合一）
+  const arch = String(hw.arch || process.arch).toLowerCase();
+  if (/arm64|aarch64/.test(arch)) {
+    add({
+      key: 'arch-arm',
+      level: 'warn',
+      title: t('preflight.arch-arm.title'),
+      detail: t('preflight.arch-arm.detail'),
+      action: null,
+    });
+  }
+
+  // 6.2 内存完整性（HVCI）会拦下 AEHD 内核驱动
+  //     WHPX 不受影响，所以已经跑在 WHPX 上就不用吓用户。
+  const hvci = hw.security ? hw.security.hvci : null;
+  if (hvci === true && !(v.accelOk && v.accelKind === 'whpx')) {
+    add({
+      key: 'hvci-on',
+      level: 'warn',
+      title: t('preflight.hvci-on.title'),
+      detail: t('preflight.hvci-on.detail'),
+      action: null,
+    });
+  }
+
+  // 6.3 数据目录所在卷：ext4 镜像 + 快照要求本地 NTFS
+  const disk = hw.disk || {};
+  const fsName = String(disk.fileSystem || '').toUpperCase();
+  const netOrRemovable = disk.driveType === 4 || disk.driveType === 2;
+  const badFs = fsName && !/^(NTFS|REFS)$/.test(fsName);
+  if (netOrRemovable || badFs) {
+    const what = netOrRemovable
+      ? (disk.driveType === 4 ? t('preflight.disk-fs.network') : t('preflight.disk-fs.removable'))
+      : fsName;
+    add({
+      key: 'disk-fs',
+      level: 'warn',
+      title: t('preflight.disk-fs.title'),
+      detail: t('preflight.disk-fs.detail', [disk.letter || 'C', what]),
+      action: null,
+    });
+  }
+
+  // 6.4 中文/非 ASCII 数据目录，且 8.3 短名被系统关掉
+  const dp = hw.dataPath || {};
+  if (dp.nonAscii && !dp.shortOk) {
+    add({
+      key: 'path-nonascii',
+      level: 'bad',
+      title: t('preflight.path-nonascii.title'),
+      detail: t('preflight.path-nonascii.detail'),
       action: null,
     });
   }

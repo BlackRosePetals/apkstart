@@ -35,6 +35,8 @@ contextBridge.exposeInMainWorld('apkstart', {
   revealApk: (pkg) => invoke('app:revealApk', pkg),
   revealApkDir: () => invoke('apk:reveal'),
   openDir: () => invoke('dialog:openDir'),
+  // 用资源管理器打开本地目录（中文/空格/# 路径都安全，见 shell:openPath）
+  openPath: (p) => invoke('shell:openPath', p),
 
   getSettings: () => invoke('settings:get'),
   setSettings: (patch) => invoke('settings:set', patch),

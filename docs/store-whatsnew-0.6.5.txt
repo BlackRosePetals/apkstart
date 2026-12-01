@@ -14,13 +14,15 @@ Partner Center 填法：Apps and games → ApkStart → 当前提交 → Store l
 · 安卓数据分区最高 1TB：新增 256/512/1024 GB 档位。稀疏镜像按实际写入增长，选 1TB 不会立刻占满磁盘；就地扩容保留已装应用。
 · 内存与存储优化：低内存机器（<12GB）默认不再预热安卓，常驻内存明显下降（设置里可随时开回）；窗口隐藏时停止轮询，托盘按需重建。
 · 维护更新（未升版本）：修复安卓系统语言误判；Play 镜像缺 su 时，设置页会提示手动把简体中文拖到首位。快照保存改为校验 snapshot.pb 真正更新，避免旧快照假成功。
+· 换机兼容性：小屏/高缩放（如 1366×768 150%、1080p 200%）上窗口不再超出屏幕；中文/含 # 的路径下图标与「打开数据目录」恢复正常；日文/俄文等系统体检不再乱码；体检新增 ARM64、内存完整性、数据目录在 exFAT/网络盘/8.3 短名关闭等提示。
 
 —— English (United States) ——
 
 What's new in 0.6.5:
-· Multilingual completion: community translations merged in. Alongside eight UI languages (Chinese / English / Russian / Vietnamese / Spanish / Portuguese / Japanese / Korean), a complete English built-in manual is now included. Over a thousand runtime messages (diagnostics, install, emulator, updates) are translated, so low-level errors no longer stay in Chinese when the UI is English. First-run language picker still available.
-· Magisk root (experimental): new Magisk switch and patched-ramdisk picker under Settings → Laboratory, with a root status check. Boot Android from your own Magisk-patched ramdisk to get su for debugging (system certificates, Frida, etc.). ApkStart never downloads or modifies Magisk files. See manual section 6.13 for usage and risks.
-· One-click data folder migration: previously changing the runtime directory to drive D still left settings / installed apps / APKs / icons on drive C. Now Settings → Files and folders can copy the whole app data directory to any drive at once; restarting applies it and the old folder is kept as a backup. Recommended if drive C is full; see manual section 6.14.
-· Android data partition up to 1 TB: new 256 / 512 / 1024 GB options. The sparse image grows as it is written, so choosing 1 TB does not immediately fill the disk; in-place resize keeps installed apps.
-· Memory and storage optimizations: machines with less than 12 GB RAM no longer pre-warm Android by default, noticeably reducing resident memory (can be re-enabled in Settings); polling pauses when the window is hidden and the tray rebuilds only on changes.
-· Maintenance (same version): fixed Android system-language detection; the Play image without su now shows guidance to move Chinese to the top manually. Snapshot saving verifies that snapshot.pb actually changed instead of trusting an old snapshot.
+· Multilingual: community translations merged; eight UI languages (Chinese/English/Russian/Vietnamese/Spanish/Portuguese/Japanese/Korean) plus a full English manual. 1,000+ runtime messages translated, so low-level errors stay localized.
+· Magisk root (experimental): switch and patched-ramdisk picker under Settings → Laboratory. Boot your own Magisk-patched ramdisk for su (certificates, Frida); ApkStart never modifies Magisk files. See manual 6.13.
+· One-click data migration: Settings → Files and folders copies the whole app data folder to any drive; restart applies it and the old folder is kept as backup. See manual 6.14.
+· Data partition up to 1 TB: new 256/512/1024 GB options. The sparse image grows as written, and in-place resize keeps installed apps.
+· Memory and storage: machines under 12 GB RAM no longer pre-warm Android by default (can be re-enabled); polling pauses when hidden and the tray rebuilds only on changes.
+· Maintenance: fixed Android language detection; the Play image without su now explains how to move Chinese to the top; snapshot saving verifies snapshot.pb really changed.
+· Cross-PC fixes: windows no longer overflow small or high-DPI screens (1366×768 @150%, 1080p @200%); icons and "open data folder" work with Chinese or # in the path; diagnostics no longer garble on Japanese/Russian systems; the checkup flags ARM64, HVCI and non-NTFS/network data folders.
